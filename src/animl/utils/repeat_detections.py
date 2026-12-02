@@ -1,5 +1,5 @@
 """
-Forked from 
+Forked from
 https://github.com/agentmorris/MegaDetector/blob/main/megadetector/postprocessing/repeat_detection_elimination/repeat_detections_core.py
 
 """
@@ -179,21 +179,24 @@ def _find_matches_in_directory(dir_name_and_rows, options):
             continue
 
         # If detection confidence is outside threshold
+        if row['category'] == 0 and pd.isna(row['conf']):
+            # If the detection is empty, we can skip it
+            continue
         confidence = row['conf']
         assert confidence >= -1.0 and confidence <= 1.0
         if confidence < options.confidenceMin or confidence > options.confidenceMax:
             continue
 
         category = int(row['category'])
-        
+
         # Optionally exclude some classes from consideration as suspicious
         if (options.excludeClasses is not None) and (len(options.excludeClasses) > 0):
-            
+
             if category in options.excludeClasses:
                 continue
 
         bbox = [row['bbox_x'], row['bbox_y'], row['bbox_w'], row['bbox_h']]
-   
+
         # Is this detection too big or too small for consideration?
         w, h = bbox[2], bbox[3]
         if (w == 0 or h == 0):
@@ -261,7 +264,7 @@ def _find_matches_in_directory(dir_name_and_rows, options):
     return candidate_detections
 
 
-def find_repeat_detections(manifest, 
+def find_repeat_detections(manifest,
                            options=RepeatDetectionOptions(),
                            manual_review=False,
                            mark_false_positives=False,
@@ -308,10 +311,10 @@ def find_repeat_detections(manifest,
             n_occurrences = len(candidate_location.instances)
             # check against the threshold to determine whether this is a suspicious detection
             if n_occurrences >= options.occurrenceThreshold:
-                 suspicious_detections_this_dir.append(candidate_location)
+                suspicious_detections_this_dir.append(candidate_location)
 
         return suspicious_detections_this_dir
-    
+
     # parallel processing of directories
     if parallel:
         def _process_directory(args):
@@ -333,7 +336,7 @@ def find_repeat_detections(manifest,
                 all_candidate_detections[i_dir] = candidate_detections_this_dir
                 suspicious_detections[i_dir] = suspicious
                 print(f'Found {len(suspicious_detections[i_dir])} suspicious detections in station {dir_name}')
-    
+
     # sequential
     else:
         # get all candidate detections for each directory
@@ -387,7 +390,7 @@ def find_repeat_detections(manifest,
     # return results without marking false positives to deal with later
     else:
         return manifest, all_detections_flat, true_positives, false_positives
-  
+
 
 def gui_manual_review(manifest, all_detections_flat, output_dir):
     """
@@ -408,28 +411,35 @@ def gui_manual_review(manifest, all_detections_flat, output_dir):
     current_index = 0
     review_mode = True
     window_name = 'Suspicious Detection Review'
-    
+
     while review_mode and current_index < len(all_detections_flat):
         i_dir, i_detection, detection = all_detections_flat[current_index]
-        
+
         # Sort instances in descending order by confidence
         detection.instances.sort(key=lambda x: x.confidence, reverse=True)
 
         # Choose the highest-confidence index
         instance = detection.instances[0]
         filepath = instance.filepath
-        
+
         # get all detections for that image
-        all_detections = manifest[manifest['filepath'] == filepath]
+        same_image = manifest["filepath"] == filepath
+        if "frame" in manifest.columns:
+            frame = manifest.at[instance.original_id, "frame"]
+            if pd.notna(frame):
+                same_image &= manifest["frame"] == frame
+
+        all_detections = manifest.loc[same_image].copy()
+
         # mark all detections as non-suspicious by default
-        all_detections['category'] = 0 
+        all_detections['category'] = 0
         # mark the suspicious detection as category 0
         all_detections.loc[instance.original_id, 'category'] = 1
 
-        print(all_detections['category'])
+        # print(all_detections['category'])
 
         # plot the image with the suspicious detection highlighted, and all other detections in gray
-        im = plot_box(all_detections, colors={0: (192, 192, 192), 1: (255, 0, 0)}, 
+        im = plot_box(all_detections, colors={0: (192, 192, 192), 1: (255, 0, 0)},
                             show_confidence=False, return_img=True)
 
         # output path to save image with bbox
@@ -440,59 +450,61 @@ def gui_manual_review(manifest, all_detections_flat, output_dir):
             cv2.imwrite(output_path, im)
 
         # display the image for review
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window_name, 960, 640)
         cv2.imshow(window_name, im)
         print(f'\n[{current_index + 1}/{len(all_detections_flat)}] {filepath}')
         print(f'{len(detection.instances)} repeat instances')
         print('← → : navigate | T: true positive | F: false positive | Esc: exit')
-        
+
         waiting_for_input = True
         while waiting_for_input:
             key = cv2.waitKey(100) & 0xFF
-                        
+
             # Check if window still exists
             try:
                 window_exists = cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) >= 0
             except:
                 window_exists = False
-            
+
             if not window_exists:
                 print("Window closed, exiting review mode.")
                 review_mode = False
                 waiting_for_input = False
                 break
-        
+
             if key == ord("t"):
                 # Mark this detection as a true positive
                 true_positives = true_positives.union(set(match.original_id for match in detection.instances))
                 print("✓ Marked as TRUE POSITIVE")
                 current_index += 1
                 waiting_for_input = False
-                
+
             elif key == ord("f"):
                 # Mark all instances of this detection as false positives
                 false_positives = false_positives.union(set(match.original_id for match in detection.instances))
                 print("✗ Marked as FALSE POSITIVE")
                 current_index += 1
                 waiting_for_input = False
-                
+
             elif key == 82:  # Right arrow key
                 print("→ Next image")
                 current_index = min(current_index + 1, len(all_detections_flat) - 1)
                 waiting_for_input = False
-                
+
             elif key == 81:  # Left arrow key
                 print("← Previous image")
                 current_index = max(current_index - 1, 0)
                 waiting_for_input = False
-                
+
             elif key == 27:  # Esc
                 print("Esc pressed, exiting review mode.")
                 review_mode = False
                 waiting_for_input = False
                 break
-        
-        cv2.destroyAllWindows()
-        return true_positives, false_positives
+
+    cv2.destroyAllWindows()
+    return true_positives, false_positives
 
 
 def mark_manifest(manifest, options, false_positives):
@@ -541,10 +553,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     manifest = pd.read_csv(args.manifest)
+    manifest_marked, _, _, _ = find_repeat_detections(
+        manifest,
+        manual_review=True,
+        mark_false_positives=True,)
 
-    _, all_detections_flat, true_positives, false_positives = find_repeat_detections(manifest, options=None, manual_review=True)
-
-
-    manifest_marked = mark_manifest(manifest, options=None, false_positives=false_positives)
     if args.output:
         manifest_marked.to_csv(args.output, index=False)
