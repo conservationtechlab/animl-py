@@ -19,7 +19,8 @@ from animl import video_processing
 from animl.classification import (classify, load_class_list, load_classifier,
                                   sequence_classification,
                                   single_classification,)
-from animl.count import (count_detections, deduplicate,)
+from animl.count import (count_detections, deduplicate, detect_emergence,
+                         emergence_density_curve,)
 from animl.detection import (detect, get_animals, get_empty, load_detector,
                              parse_detections,)
 from animl.export import (export_camptrapdp, export_camtrapdp,
@@ -78,8 +79,10 @@ __all__ = ['BIOCLIP_CLASSIFIER_SIZE', 'BioCLIP', 'Bottleneck', 'C3',
            'class_list_to_dict', 'classification', 'classify', 'collate_fn',
            'common', 'compute_batched_distance_matrix',
            'compute_distance_matrix', 'cosine_distance', 'count',
-           'count_detections', 'deduplicate', 'detect', 'detection',
-           'download', 'download_model', 'euclidean_squared_distance',
+           'count_detections', 'deduplicate', 'detect',
+           'detect_emergence', 'detection',
+           'download', 'download_model',
+           'emergence_density_curve', 'euclidean_squared_distance',
            'export', 'export_camptrapdp', 'export_camtrapdp',
            'export_camtrapR', 'export_coco',
            'export_folders', 'export_megadetector', 'export_timelapse',
