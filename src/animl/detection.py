@@ -24,6 +24,11 @@ from animl.utils.general import (_normalize_bbox, _xyxy_to_xywh, _scale_letterbo
                                  _non_max_suppression, get_torch_device, get_onnx_device,
                                  get_model_framework)
 
+# model types whose raw output uses the YOLOv5 layout [batch, anchors, 5 + n_classes]
+YOLOV5_TYPES = {"mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}
+# model types whose raw output uses the YOLOv8+ layout [batch, 4 + n_classes, anchors]
+YOLO_TYPES = {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}
+
 
 def load_detector(model_path: str,
                   model_type: str,
@@ -60,7 +65,7 @@ def load_detector(model_path: str,
         model.framework = "onnx"
         return model
     # YOLOv5/MDv5
-    elif model_type in {"mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}:
+    elif model_type in YOLOV5_TYPES:
         # check to make sure GPU is available if chosen
         device = get_torch_device(user_set=device)
         # load checkpoint
@@ -77,7 +82,7 @@ def load_detector(model_path: str,
         model.to(device)
         return model
     # YOLOv6+
-    elif model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
+    elif model_type in YOLO_TYPES:
         # check to make sure GPU is available if chosen
         device = get_torch_device(user_set=device)
         model = YOLO(model_path, task='detect')
@@ -156,7 +161,7 @@ def detect(detector,
             else:
                 pred = detector.run(None, {input_name: batch_from_dataloader[0].cpu().numpy()})[0]
         # yolov5
-        elif detector.model_type in {"yolov5", "mdv5", "mdv1000-redwood", "mdv1000-spruce"}:
+        elif detector.model_type in YOLOV5_TYPES:
             # check to make sure GPU is available if chosen
             device = get_torch_device(user_set=device)
             # letterboxing should be true
@@ -256,7 +261,7 @@ def detect(detector,
                 pred = detector.run(None, {input_name: successes[0].cpu().numpy()})[0]
             else:
                 pred = detector.run(None, {input_name: successes[0].numpy()})[0]
-        elif detector.model_type in {"yolov5", "mdv5", "mdv1000-redwood", "mdv1000-spruce"}:
+        elif detector.model_type in YOLOV5_TYPES:
             # letterboxing should be true
             prediction = detector(successes[0].to(device))
             pred: list = prediction[0]
@@ -319,14 +324,14 @@ def _convert_detections(predictions: list,
         category_map = MD_LABELS
 
     # ONNX exports: run non-max suppression on the raw output, giving [n, 6] absolute xyxy per image
-    if framework == "onnx" and model_type in {"mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}:
+    if framework == "onnx" and model_type in YOLOV5_TYPES:
         # raw output is [batch, anchors, 5 + n_classes]
         if predictions.shape[1] <= predictions.shape[2]:
             raise ValueError(f"{model_type} ONNX output has shape {predictions.shape}, expected "
                              "[batch, anchors, 5 + n_classes]. Check the detector model type.")
         predictions = _non_max_suppression(torch.from_numpy(predictions), conf_thres=confidence_threshold,
                                            iou_thres=0.45)
-    elif framework == "onnx" and model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
+    elif framework == "onnx" and model_type in YOLO_TYPES:
         # raw output is [batch, 4 + n_classes, anchors]; an export with NMS built in gives
         # [batch, 300, 6] and only fills the first image of a batch
         if predictions.shape[1] >= predictions.shape[2]:
@@ -347,7 +352,7 @@ def _convert_detections(predictions: list,
     for i, pred in enumerate(predictions):
         # extract boxes and conf
         # YOLOv5/MDv5
-        if framework == "onnx" or model_type in {"onnx", "mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}:
+        if framework == "onnx" or model_type in YOLOV5_TYPES | {"onnx"}:
             if isinstance(pred, torch.Tensor):
                 pred = pred.cpu().numpy()
             boxes = pred[:, :4]  # Bounding box coordinates
@@ -366,7 +371,7 @@ def _convert_detections(predictions: list,
 
             max_detection_conf = float(round(conf.max(), 4)) if len(conf) > 0 else None
         # YOLOv6+
-        elif model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
+        elif model_type in YOLO_TYPES:
             boxes = pred.boxes.xyxyn.cpu().numpy()  # Bounding box coordinates
             conf = pred.boxes.conf.cpu().numpy()  # Confidence scores
             category = pred.boxes.cls.cpu().numpy()  # Class labels as integers
@@ -391,11 +396,11 @@ def _convert_detections(predictions: list,
             detections = []
             for j in range(len(conf)):
                 # YOLOv5/MDv5
-                if framework == "onnx" or model_type in {'onnx', 'mdv5', 'yolov5', "mdv1000-redwood", "mdv1000-spruce"}:  # xyxy absolute
+                if framework == "onnx" or model_type in YOLOV5_TYPES | {"onnx"}:  # xyxy absolute
                     bbox = _normalize_bbox(boxes[j], image_tensors[i].shape[1:])
                     bbox = _xyxy_to_xywh(bbox)
                 # YOLOv6+
-                elif model_type in {'yolo', "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:  # xyxy relative
+                elif model_type in YOLO_TYPES:  # xyxy relative
                     bbox = _xyxy_to_xywh(boxes[j])
                 else:
                     print(f"Please chose a supported model. Version {model_type} is not supported.")
