@@ -16,7 +16,6 @@ import torch
 
 from animl.detection import (
     _convert_detections,
-    _postprocess_onnx,
     _save_detection_checkpoint as save_detection_checkpoint,
     detect,
     get_animals,
@@ -617,73 +616,66 @@ def _raw_v1000(boxes_per_image, n_anchors=50, n_classes=3):
     return raw
 
 
-class TestPostprocessOnnx(unittest.TestCase):
+class TestConvertRawOnnxDetections(unittest.TestCase):
+    """_convert_detections runs NMS on raw output from ONNX exports."""
+
+    def _batch(self, n=1):
+        sizes = np.array([[640, 640]] * n)
+        return [_make_image_tensor(batch=n), [f'{i}.jpg' for i in range(n)], [0] * n, sizes]
+
+    def _convert(self, raw, model_type, confidence_threshold=0.1):
+        return _convert_detections(raw, self._batch(len(raw)), letterbox=False, model_type=model_type,
+                                   framework='onnx', confidence_threshold=confidence_threshold)
 
     def test_v1000_every_image_in_batch_gets_detections(self):
         raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)],
-                          [(300, 300, 50, 50, 1, 0.8)]])
-        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
-        self.assertEqual(len(preds), 2)
-        self.assertEqual(preds[0].shape, (1, 6))
-        self.assertEqual(preds[1].shape, (1, 6))
-        np.testing.assert_allclose(preds[1][0, :4], [275, 275, 325, 325])  # xywh(center) -> xyxy
-        self.assertAlmostEqual(float(preds[1][0, 4]), 0.8, places=5)
-        self.assertEqual(int(preds[1][0, 5]), 1)
+                          [(320, 320, 64, 64, 1, 0.8)]])
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 1)
+        det = result[1]['detections'][0]
+        self.assertEqual(det['category'], 2)  # MD categories are shifted by 1
+        self.assertEqual(det['category_label'], 'human')
+        self.assertAlmostEqual(det['conf'], 0.8, places=4)
+        self.assertAlmostEqual(det['bbox_x'], 0.45, places=4)
+        self.assertAlmostEqual(det['bbox_w'], 0.1, places=4)
 
     def test_v1000_confidence_threshold_applied(self):
         raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9), (400, 400, 40, 40, 0, 0.05)]])
-        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
-        self.assertEqual(len(preds[0]), 1)
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 1)
 
     def test_v1000_nms_uses_iou_0_7(self):
         # two same-class boxes at IoU 0.6 are both kept; an identical box is suppressed
         raw = _raw_v1000([[(100, 100, 100, 100, 0, 0.9),
                            (125, 100, 100, 100, 0, 0.8),   # IoU 0.6 with the first
                            (100, 100, 100, 100, 0, 0.7)]])  # IoU 1.0 with the first
-        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
-        self.assertEqual(len(preds[0]), 2)
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 2)
 
     def test_v1000_nms_built_in_export_raises(self):
         raw = np.zeros((2, 300, 6), dtype=np.float32)
         with self.assertRaises(ValueError):
-            _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+            self._convert(raw, 'mdv1000-sorrel')
 
     def test_v5_raw_output(self):
         raw = np.zeros((1, 20, 8), dtype=np.float32)  # [batch, anchors, 5 + 3 classes]
         raw[0, 0, :4] = (100, 100, 40, 40)
         raw[0, 0, 4] = 0.9   # objectness
         raw[0, 0, 6] = 1.0   # class 1
-        preds = _postprocess_onnx(raw, 'mdv5', confidence_threshold=0.1)
-        self.assertEqual(preds[0].shape, (1, 6))
-        self.assertEqual(int(preds[0][0, 5]), 1)
+        result = self._convert(raw, 'mdv5')
+        self.assertEqual(len(result[0]['detections']), 1)
+        self.assertEqual(result[0]['detections'][0]['category'], 2)
 
     def test_v5_type_on_v1000_output_raises(self):
         raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)]])
         with self.assertRaises(ValueError):
-            _postprocess_onnx(raw, 'mdv5', confidence_threshold=0.1)
+            self._convert(raw, 'mdv5')
 
     def test_generic_onnx_filters_by_confidence(self):
         raw = np.zeros((1, 300, 6), dtype=np.float32)  # padded post-NMS output
         raw[0, 0] = (0, 0, 50, 50, 0.9, 0)
-        preds = _postprocess_onnx(raw, 'onnx', confidence_threshold=0.1)
-        self.assertEqual(len(preds[0]), 1)
-
-    def test_generic_onnx_rejects_raw_output(self):
-        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)]])
-        with self.assertRaises(ValueError):
-            _postprocess_onnx(raw, 'onnx', confidence_threshold=0.1)
-
-    def test_v1000_convert_detections_md_categories(self):
-        raw = _raw_v1000([[(320, 320, 64, 64, 0, 0.9)]])
-        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
-        batch = [_make_image_tensor(), ['a.jpg'], [0], np.array([[640, 640]])]
-        result = _convert_detections(preds, batch, letterbox=False, model_type='mdv1000-sorrel',
-                                     framework='onnx')
-        det = result[0]['detections'][0]
-        self.assertEqual(det['category'], 1)
-        self.assertEqual(det['category_label'], 'animal')
-        self.assertAlmostEqual(det['bbox_x'], 0.45, places=4)
-        self.assertAlmostEqual(det['bbox_w'], 0.1, places=4)
+        result = self._convert(raw, 'onnx')
+        self.assertEqual(len(result[0]['detections']), 1)
 
 
 class TestLoadOnnxDetector(unittest.TestCase):
