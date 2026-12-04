@@ -319,11 +319,15 @@ def _convert_detections(predictions: list,
             conf = pred[:, 4]  # Confidence scores
             category = pred[:, 5]  # Class labels as integers
 
+            # Filter ONNX detections based on the confidence threshold.
             if model_type == "onnx":
                 keep = conf >= float(confidence_threshold)
+
+                # Apply the same mask to keep boxes, scores, and categories aligned.
                 boxes = boxes[keep]
                 conf = conf[keep]
                 category = category[keep]
+
 
             max_detection_conf = float(round(conf.max(), 4)) if len(conf) > 0 else None
         # YOLOv6+
