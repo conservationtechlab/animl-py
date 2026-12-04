@@ -163,7 +163,7 @@ def detect(detector,
             pred = detector.predict(source=batch_from_dataloader[0].to(device),
                                     conf=confidence_threshold, verbose=False)
         # convert predictions to expected output format and append to results
-        results = _convert_detections(pred, batch_from_dataloader, letterbox, detector.model_type, category_map)
+        results = _convert_detections(pred, batch_from_dataloader, letterbox, detector.model_type, category_map, confidence_threshold)
         return results
 
     # list of image filepaths
@@ -254,21 +254,13 @@ def detect(detector,
             if device == "cpu":
                 pred = detector.run(None, {input_name: successes[0].cpu().numpy()})[0]
             else:
-<<<<<<< Updated upstream
                 pred = detector.run(None, {input_name: successes[0].numpy()})[0]
-=======
-                outputs = detector.run(None, {input_name: batch_tensors.numpy()})[0]
-
-            # Process outputs to match expected format
-            results.extend(convert_onnx_detections(outputs, batch_tensors, batch_paths, batch_frames,
-                                                   batch_sizes, letterbox, confidence_threshold))
->>>>>>> Stashed changes
         # standard yolo model (v6+)
         else:
             pred = detector.predict(source=successes[0].to(device), conf=confidence_threshold, verbose=False)
 
         # convert predictions to expected output format and append to results
-        results.extend(_convert_detections(pred, successes, letterbox, detector.model_type, category_map))
+        results.extend(_convert_detections(pred, successes, letterbox, detector.model_type, category_map, confidence_threshold))
 
         # Write a checkpoint if necessary
         if checkpoint_frequency != -1 and count % checkpoint_frequency == 0:
@@ -285,12 +277,12 @@ def detect(detector,
     return results, failed_files
 
 
-<<<<<<< Updated upstream
 def _convert_detections(predictions: list,
                         batch_from_dataloader: list,
                         letterbox: bool,
                         model_type: str,
-                        category_map: dict = MD_LABELS,) -> pd.DataFrame:
+                        category_map: dict = MD_LABELS,
+                        confidence_threshold: float = 0.0) -> pd.DataFrame:
     # Converts output into nested list with categories, conf, and bboxes in expected format for parsing function.
     # Supports YOLOv5/MDv5, YOLOv6+, and ONNX models with either relative or absolute bounding box outputs.
     # If letterbox=True, rescales bboxes back to original image size.
@@ -300,21 +292,6 @@ def _convert_detections(predictions: list,
     image_paths = batch_from_dataloader[1]
     image_frames = batch_from_dataloader[2]
     image_sizes = batch_from_dataloader[3]
-=======
-def convert_onnx_detections(predictions: list,
-                            image_tensors: list,
-                            image_paths: list,
-                            image_frames: list,
-                            image_sizes: list,
-                            letterbox: bool, 
-                            confidence_threshold: float) -> pd.DataFrame:
-    # Process ONNX predictions
-    results = []
-
-    for i, pred in enumerate(predictions):
-        # print("Prediction shape: ", pred.shape)
-        # print("sample prediction: ", pred[:5])
->>>>>>> Stashed changes
 
     if model_type != "onnx":
         # convert to numpy if needed
@@ -325,80 +302,11 @@ def convert_onnx_detections(predictions: list,
         if isinstance(image_frames, torch.Tensor):
             image_frames = image_frames.cpu().numpy()
 
-<<<<<<< Updated upstream
     # if no category map provided, default to MD_LABELS
     if category_map is None:
         print("No category map provided, defaulting to MD_LABELS. ",
               "This may lead to incorrect category labels if using a custom model.")
         category_map = MD_LABELS
-=======
-        if len(conf) == 0:
-            data = {'filepath': str(image_paths[i]),
-                    'frame': int(image_frames[i]),
-                    'max_detection_conf': float(round(max_detection_conf, 4)),
-                    'detections': []}
-            results.append(data)
-        else:
-            detections = []
-            for j in range(len(conf)):
-                if conf[j] < float(confidence_threshold):
-                    continue
-
-                bbox = normalize_boxes(boxes[j], image_tensors[i].shape[1:])
-                bbox = xyxy2xywh(bbox)
-                if bbox.all() == 0:
-                    continue
-
-                if letterbox:
-                    bbox = scale_letterbox(bbox, image_tensors[i].shape[1:], image_sizes[i, :])
-
-                detection = {
-                    'bbox_x': float(round(bbox[0], 4)),
-                    'bbox_y': float(round(bbox[1], 4)),
-                    'bbox_w': float(round(bbox[2], 4)),
-                    'bbox_h': float(round(bbox[3], 4)),
-                    'conf': float(round(conf[j], 4)),
-                    'category': int(category[j]+1)
-                }
-                detections.append(detection)
-            data = {'filepath': str(image_paths[i]),
-                    'frame': int(image_frames[i]),
-                    'max_detection_conf': float(round(max_detection_conf, 4)),
-                    'detections': detections}
-            results.append(data)
-
-    return results
-
-
-def convert_yolo_detections(predictions: list,
-                            image_tensors: list,
-                            image_paths: list,
-                            image_frames: list,
-                            image_sizes: list,
-                            letterbox: bool,
-                            model_type: str,) -> pd.DataFrame:
-    """
-    Converts YOLO output into a nested list.
-
-    Args:
-        predictions (list): YOLO detection output (list of dictionaries with detections for each file)
-        image_tensors (list): array of image tensors from mdv6 output
-        image_paths (list): List of image file paths corresponding to predictions
-        image_sizes (list): List of original image sizes corresponding to predictions
-        letterbox (bool): whether letterboxing was used during preprocessing
-        model_type (str): type of model expected ["MDV5", "MDV6", "YOLO"]
-
-    Returns:
-        results (list): Formatted YOLO outputs, nested list of dictionaries
-    """
-    # convert to numpy if needed
-    if isinstance(image_sizes, torch.Tensor):
-        image_sizes = image_sizes.cpu().numpy()
-    if isinstance(image_tensors, torch.Tensor):
-        image_tensors = image_tensors.cpu().numpy()
-    if isinstance(image_frames, torch.Tensor):
-        image_frames = image_frames.cpu().numpy()
->>>>>>> Stashed changes
 
     results = []
     for i, pred in enumerate(predictions):
@@ -410,6 +318,13 @@ def convert_yolo_detections(predictions: list,
             boxes = pred[:, :4]  # Bounding box coordinates
             conf = pred[:, 4]  # Confidence scores
             category = pred[:, 5]  # Class labels as integers
+
+            if model_type == "onnx":
+                keep = conf >= float(confidence_threshold)
+                boxes = boxes[keep]
+                conf = conf[keep]
+                category = category[keep]
+
             max_detection_conf = float(round(conf.max(), 4)) if len(conf) > 0 else None
         # YOLOv6+
         elif model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
@@ -675,7 +590,9 @@ if __name__ == '__main__':
         category_map = MD_LABELS
 
     mdresults, failed_files = detect(detector, manifest, args.resize_width, args.resize_height,
-                                     category_map, args.letterbox, confidence_threshold=args.confidence_threshold,
+                                     letterbox=args.letterbox,category_map=category_map,
+                                     confidence_threshold=float(args.confidence_threshold),
                                      file_col=args.file_col, batch_size=args.batch_size,
-                                     num_workers=args.num_workers, device=args.device)
+                                     num_workers=args.num_workers,device=args.device)
+
     results = parse_detections(mdresults, manifest=manifest, out_file=args.output_path)
