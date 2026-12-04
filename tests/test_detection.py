@@ -16,6 +16,7 @@ import torch
 
 from animl.detection import (
     _convert_detections,
+    _postprocess_onnx,
     _save_detection_checkpoint as save_detection_checkpoint,
     detect,
     get_animals,
@@ -552,8 +553,10 @@ class TestDetectCategoryMap(unittest.TestCase):
         # Build a minimal fake detector (onnx path is simplest to mock)
         detector = MagicMock()
         detector.model_type = 'onnx'
+        detector.framework = 'onnx'
         detector.get_inputs.return_value = [MagicMock(name='input')]
-        detector.run.return_value = [self._make_fake_pred()]
+        # ONNX sessions return [batch, n, 6]
+        detector.run.return_value = [self._make_fake_pred()[None]]
 
         with patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
             detect(detector, 'fake.jpg', resize_width=640, resize_height=640,
@@ -587,14 +590,114 @@ class TestDetectCategoryMap(unittest.TestCase):
 
         detector = MagicMock()
         detector.model_type = 'onnx'
+        detector.framework = 'onnx'
         detector.get_inputs.return_value = [MagicMock(name='input')]
-        detector.run.return_value = [self._make_fake_pred()]
+        # ONNX sessions return [batch, n, 6]
+        detector.run.return_value = [self._make_fake_pred()[None]]
 
         with patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
             results = detect(detector, 'fake.jpg', resize_width=640, resize_height=640,
                              letterbox=False, category_map=custom_map)
 
         self.assertEqual(results[0]['detections'][0]['category_label'], expected_label)
+
+
+# ---------------------------------------------------------------------------
+# ONNX post-processing (raw MegaDetector / YOLO exports)
+# ---------------------------------------------------------------------------
+
+def _raw_v1000(boxes_per_image, n_anchors=50, n_classes=3):
+    """Build raw YOLOv8-style output [batch, 4 + n_classes, anchors].
+    boxes_per_image: list (one per image) of (cx, cy, w, h, class, score) tuples."""
+    raw = np.zeros((len(boxes_per_image), 4 + n_classes, n_anchors), dtype=np.float32)
+    for b, boxes in enumerate(boxes_per_image):
+        for a, (cx, cy, w, h, cls, score) in enumerate(boxes):
+            raw[b, :4, a] = (cx, cy, w, h)
+            raw[b, 4 + cls, a] = score
+    return raw
+
+
+class TestPostprocessOnnx(unittest.TestCase):
+
+    def test_v1000_every_image_in_batch_gets_detections(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)],
+                          [(300, 300, 50, 50, 1, 0.8)]])
+        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+        self.assertEqual(len(preds), 2)
+        self.assertEqual(preds[0].shape, (1, 6))
+        self.assertEqual(preds[1].shape, (1, 6))
+        np.testing.assert_allclose(preds[1][0, :4], [275, 275, 325, 325])  # xywh(center) -> xyxy
+        self.assertAlmostEqual(float(preds[1][0, 4]), 0.8, places=5)
+        self.assertEqual(int(preds[1][0, 5]), 1)
+
+    def test_v1000_confidence_threshold_applied(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9), (400, 400, 40, 40, 0, 0.05)]])
+        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+        self.assertEqual(len(preds[0]), 1)
+
+    def test_v1000_nms_uses_iou_0_7(self):
+        # two same-class boxes at IoU 0.6 are both kept; an identical box is suppressed
+        raw = _raw_v1000([[(100, 100, 100, 100, 0, 0.9),
+                           (125, 100, 100, 100, 0, 0.8),   # IoU 0.6 with the first
+                           (100, 100, 100, 100, 0, 0.7)]])  # IoU 1.0 with the first
+        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+        self.assertEqual(len(preds[0]), 2)
+
+    def test_v1000_nms_built_in_export_raises(self):
+        raw = np.zeros((2, 300, 6), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+
+    def test_v5_raw_output(self):
+        raw = np.zeros((1, 20, 8), dtype=np.float32)  # [batch, anchors, 5 + 3 classes]
+        raw[0, 0, :4] = (100, 100, 40, 40)
+        raw[0, 0, 4] = 0.9   # objectness
+        raw[0, 0, 6] = 1.0   # class 1
+        preds = _postprocess_onnx(raw, 'mdv5', confidence_threshold=0.1)
+        self.assertEqual(preds[0].shape, (1, 6))
+        self.assertEqual(int(preds[0][0, 5]), 1)
+
+    def test_v5_type_on_v1000_output_raises(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)]])
+        with self.assertRaises(ValueError):
+            _postprocess_onnx(raw, 'mdv5', confidence_threshold=0.1)
+
+    def test_generic_onnx_filters_by_confidence(self):
+        raw = np.zeros((1, 300, 6), dtype=np.float32)  # padded post-NMS output
+        raw[0, 0] = (0, 0, 50, 50, 0.9, 0)
+        preds = _postprocess_onnx(raw, 'onnx', confidence_threshold=0.1)
+        self.assertEqual(len(preds[0]), 1)
+
+    def test_generic_onnx_rejects_raw_output(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)]])
+        with self.assertRaises(ValueError):
+            _postprocess_onnx(raw, 'onnx', confidence_threshold=0.1)
+
+    def test_v1000_convert_detections_md_categories(self):
+        raw = _raw_v1000([[(320, 320, 64, 64, 0, 0.9)]])
+        preds = _postprocess_onnx(raw, 'mdv1000-sorrel', confidence_threshold=0.1)
+        batch = [_make_image_tensor(), ['a.jpg'], [0], np.array([[640, 640]])]
+        result = _convert_detections(preds, batch, letterbox=False, model_type='mdv1000-sorrel',
+                                     framework='onnx')
+        det = result[0]['detections'][0]
+        self.assertEqual(det['category'], 1)
+        self.assertEqual(det['category_label'], 'animal')
+        self.assertAlmostEqual(det['bbox_x'], 0.45, places=4)
+        self.assertAlmostEqual(det['bbox_w'], 0.1, places=4)
+
+
+class TestLoadOnnxDetector(unittest.TestCase):
+
+    def test_known_type_with_onnx_file_uses_onnxruntime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'md_v1000.0.0-sorrel.onnx'
+            path.touch()
+            with patch('onnxruntime.InferenceSession') as session, \
+                 patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
+                model = load_detector(str(path), 'mdv1000-sorrel')
+        session.assert_called_once()
+        self.assertEqual(model.model_type, 'mdv1000-sorrel')
+        self.assertEqual(model.framework, 'onnx')
 
 
 if __name__ == '__main__':
