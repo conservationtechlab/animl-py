@@ -2,46 +2,38 @@
 General utils
 
 """
-import cv2
-import math
 import os
 import random
-import time
-import warnings
-from pathlib import Path
+import cv2
 import numpy as np
-import pandas as pd
 from PIL import Image
 
 import onnxruntime as ort
 import torch
 import torchvision
-import torch.nn as nn
-import torch.nn.functional as F
 from torch.backends import cudnn
 
-
-# Suppress PyTorch warnings
-warnings.filterwarnings('ignore', message='User provided device_type of \'cuda\', but CUDA is not available. Disabling')
 
 # Settings
 NUM_THREADS = min(8, max(1, os.cpu_count() - 1))  # number of multiprocessing threads
 torch.set_printoptions(linewidth=320, precision=5, profile='long')
-np.set_printoptions(linewidth=320, formatter={'float_kind': '{:11.5g}'.format})  # format short g, %precision=5
-pd.options.display.max_columns = 10
 cv2.setNumThreads(0)  # prevent OpenCV from multithreading (incompatible with PyTorch DataLoader)
 os.environ['NUMEXPR_MAX_THREADS'] = str(NUM_THREADS)  # NumExpr max threads
 os.environ['OMP_NUM_THREADS'] = str(NUM_THREADS)  # OpenMP max threads (PyTorch and SciPy)
 
 
-def softmax(x):
+# ==============================================================================
+# Classification
+# ==============================================================================
+
+def _softmax(x):
     '''
     Helper function to softmax
     '''
     return np.exp(x)/np.sum(np.exp(x), axis=1, keepdims=True)
 
 
-def tensor_to_onnx(tensor, channel_last=False):
+def _tensor_to_onnx(tensor, channel_last=False):
     '''
     Helper function for onnx, shifts dims to BxHxWxC
     '''
@@ -71,7 +63,7 @@ def get_torch_device(user_set=None, quiet=False):
             return torch.device(user_set)
         else:
             device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    
+
     # automatic selection
     else:
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -93,7 +85,7 @@ def get_onnx_device(user_set=None, quiet=False):
         if user_set is None:
             if not quiet:
                 print('Using available CUDA device.')
-            providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']     
+            providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
         # user selects cpu
         elif user_set == 'cpu':
             if not quiet:
@@ -113,12 +105,34 @@ def get_onnx_device(user_set=None, quiet=False):
 
     # cuda not available
     else:
-        if user_set is not None and user_set in {'cuda', 'cuda:0', 'cuda:1', 'cuda:2', 'cuda:3'}:
+        if user_set is not None and user_set in ['cuda', 'cuda:0', 'cuda:1', 'cuda:2', 'cuda:3']:
             if not quiet:
                 print('Warning: CUDA device specified but not available, using CPU instead.')
         providers = ['CPUExecutionProvider']
-    
+
     return providers
+
+
+def get_model_framework(model):
+    """
+    Return the framework used to run a model: "onnx" or "pytorch".
+
+    Uses the model's 'framework' attribute when set (animl loaders set it).
+    Otherwise falls back to the model type, and to the older convention of
+    storing "onnx"/"pytorch" in 'architecture'.
+
+    Args:
+        model: loaded model object
+
+    Returns:
+        str: "onnx" or "pytorch"
+    """
+    framework = getattr(model, 'framework', None)
+    if framework is not None:
+        return framework
+    if isinstance(model, ort.InferenceSession) or getattr(model, 'architecture', None) == 'onnx':
+        return 'onnx'
+    return 'pytorch'
 
 
 def init_seed(seed):
@@ -139,100 +153,11 @@ def init_seed(seed):
         cudnn.deterministic = True
 
 
-def time_sync():
-    # PyTorch-accurate time
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    return time.time()
-
-# ==============================================================================
-# TRAINING
-# ==============================================================================
-
-def initialize_weights(model):
-    for m in model.modules():
-        t = type(m)
-        if t is nn.Conv2d:
-            pass  # nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
-        elif t is nn.BatchNorm2d:
-            m.eps = 1e-3
-            m.momentum = 0.03
-        elif t in [nn.Hardswish, nn.LeakyReLU, nn.ReLU, nn.ReLU6, nn.SiLU]:
-            m.inplace = True
-
-
-def fuse_conv_and_bn(conv, bn):
-    # Fuse Conv2d() and BatchNorm2d() layers https://tehnokv.com/posts/fusing-batchnorm-and-conv/
-    fusedconv = nn.Conv2d(conv.in_channels,
-                          conv.out_channels,
-                          kernel_size=conv.kernel_size,
-                          stride=conv.stride,
-                          padding=conv.padding,
-                          groups=conv.groups,
-                          bias=True).requires_grad_(False).to(conv.weight.device)
-
-    # Prepare filters
-    w_conv = conv.weight.clone().view(conv.out_channels, -1)
-    w_bn = torch.diag(bn.weight.div(torch.sqrt(bn.eps + bn.running_var)))
-    fusedconv.weight.copy_(torch.mm(w_bn, w_conv).view(fusedconv.weight.shape))
-
-    # Prepare spatial bias
-    b_conv = torch.zeros(conv.weight.size(0), device=conv.weight.device) if conv.bias is None else conv.bias
-    b_bn = bn.bias - bn.weight.mul(bn.running_mean).div(torch.sqrt(bn.running_var + bn.eps))
-    fusedconv.bias.copy_(torch.mm(w_bn, b_conv.reshape(-1, 1)).reshape(-1) + b_bn)
-
-    return fusedconv
-
-
-def scale_img(img, ratio=1.0, same_shape=False, gs=32):  # img(16,3,256,416)
-    # Scales img(bs,3,y,x) by ratio constrained to gs-multiple
-    if ratio == 1.0:
-        return img
-    h, w = img.shape[2:]
-    s = (int(h * ratio), int(w * ratio))  # new size
-    img = F.interpolate(img, size=s, mode='bilinear', align_corners=False)  # resize
-    if not same_shape:  # pad/crop img
-        h, w = (math.ceil(x * ratio / gs) * gs for x in (h, w))
-    return F.pad(img, [0, w - s[1], 0, h - s[0]], value=0.447)  # value = imagenet mean
-
-
-def copy_attr(a, b, include=(), exclude=()):
-    # Copy attributes from b to a, options to only include [...] and to exclude [...]
-    for k, v in b.__dict__.items():
-        if (len(include) and k not in include) or k.startswith('_') or k in exclude:
-            continue
-        else:
-            setattr(a, k, v)
-
-def make_divisible(x, divisor):
-    # Returns nearest x divisible by divisor
-    if isinstance(divisor, torch.Tensor):
-        divisor = int(divisor.max())  # to int
-    return math.ceil(x / divisor) * divisor
-
-
-def increment_path(path, exist_ok=False, sep='', mkdir=False):
-    # Increment file or directory path, i.e. runs/exp --> runs/exp{sep}2, runs/exp{sep}3, ... etc.
-    path = Path(path)  # os-agnostic
-    if path.exists() and not exist_ok:
-        path, suffix = (path.with_suffix(''), path.suffix) if path.is_file() else (path, '')
-
-        # Method 1
-        for n in range(2, 9999):
-            p = f'{path}{sep}{n}{suffix}'  # increment path
-            if not Path(p).exists():  #
-                break
-        path = Path(p)
-
-    if mkdir:
-        path.mkdir(parents=True, exist_ok=True)  # make directory
-
-    return path
- 
 # ==============================================================================
 # COORDINATE CONVERSION
 # ==============================================================================
-def xyxyc2xywh(x):
+
+def _xyxy_to_xywhc(x):
     # Convert nx4 boxes from [x1, y1, x2, y2] to [x, y, w, h] where xy1=top-left, xy2=bottom-right
     y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
     y[:, 0] = (x[:, 0] + x[:, 2]) / 2  # x center
@@ -242,55 +167,36 @@ def xyxyc2xywh(x):
     return y
 
 
-def xywhc2xyxy(x):
-    # Convert nx4 boxes from [x, y, w, h] to [x1, y1, x2, y2] where xy1=top-left, xy2=bottom-right
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = x[:, 0] - x[:, 2] / 2  # top left x
-    y[:, 1] = x[:, 1] - x[:, 3] / 2  # top left y
-    y[:, 2] = x[:, 0] + x[:, 2] / 2  # bottom right x
-    y[:, 3] = x[:, 1] + x[:, 3] / 2  # bottom right y
-    return y
-
-
-def xywhn2xyxy(x, w=640, h=640, padw=0, padh=0):
-    # Convert nx4 boxes from [x, y, w, h] normalized to [x1, y1, x2, y2] where xy1=top-left, xy2=bottom-right
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = w * (x[:, 0] - x[:, 2] / 2) + padw  # top left x
-    y[:, 1] = h * (x[:, 1] - x[:, 3] / 2) + padh  # top left y
-    y[:, 2] = w * (x[:, 0] + x[:, 2] / 2) + padw  # bottom right x
-    y[:, 3] = h * (x[:, 1] + x[:, 3] / 2) + padh  # bottom right y
-    return y
-
-
-def xyxyc2xywhn(x, w=640, h=640, clip=False, eps=0.0):
-    # Convert nx4 boxes from [x1, y1, x2, y2] to [x, y, w, h] normalized where xy1=top-left, xy2=bottom-right
-    if clip:
-        clip_coords(x, (h - eps, w - eps))  # warning: inplace clip
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = ((x[:, 0] + x[:, 2]) / 2) / w  # x center
-    y[:, 1] = ((x[:, 1] + x[:, 3]) / 2) / h  # y center
-    y[:, 2] = (x[:, 2] - x[:, 0]) / w  # width
-    y[:, 3] = (x[:, 3] - x[:, 1]) / h  # height
-    return y
-
-
-def xyn2xy(x, w=640, h=640, padw=0, padh=0):
-    # Convert normalized segments into pixel segments, shape (n,2)
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = w * x[:, 0] + padw  # top left x
-    y[:, 1] = h * x[:, 1] + padh  # top left y
-    return y
-
-
-def xywh2xyxy(bbox):
+def _xywhc_to_xyxy(bbox):
     """
-    Converts bounding boxes from xywh to xyxy format.
+    Converts bounding boxes from xywhc to xyxy format.
+        Used in non_max_suppression
 
     Args:
-        bbox (list): Bounding box coordinates in the format [x_min, y_min, width, height].
+        bbox (list): Bounding box coordinates in the format [x_center, y_center, width, height]
 
     Returns:
-        list: Normalized bounding box coordinates in the format [x_min, y_min, width, height].
+        list: Normalized bounding box coordinates in the format [x_min, y_min, x_max, y_max]
+    """
+    # Convert nx4 boxes from [x, y, w, h] to [x1, y1, x2, y2] where xy1=top-left, xy2=bottom-right
+    y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)
+    y[:, 0] = bbox[:, 0] - bbox[:, 2] / 2  # top left x
+    y[:, 1] = bbox[:, 1] - bbox[:, 3] / 2  # top left y
+    y[:, 2] = bbox[:, 0] + bbox[:, 2] / 2  # bottom right x
+    y[:, 3] = bbox[:, 1] + bbox[:, 3] / 2  # bottom right y
+    return y
+
+
+def _xywh_to_xyxy(bbox):
+    """
+    Converts bounding boxes from xywh to xyxy format.
+        Used in get_iou and scale_letterbox
+
+    Args:
+        bbox (list): Bounding box coordinates in the format [x_min, y_min, width, height]
+
+    Returns:
+        list: Normalized bounding box coordinates in the format [x_min, y_min, x_max, y_max]
     """
     y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)
     y[2] = y[0] + y[2]  # bottom right x
@@ -298,16 +204,17 @@ def xywh2xyxy(bbox):
     return y
 
 
-def xyxy2xywh(bbox):
+def _xyxy_to_xywh(bbox):
     """
-    Converts bounding boxes from xywh to xyxy format.
+    Converts bounding boxes from xyxy to xywh format.
+        Used in scale_letterbox
 
     Args:
-        bbox (list): Bounding box coordinates in the format [x_min, y_min, width, height].
+        bbox (list): Bounding box coordinates in the format [x_min, y_min, x_max, y_max]
                      x_min,y_min are the top left corner.
 
     Returns:
-        list: Normalized bounding box coordinates in the format [x_min, y_min, width, height].
+        list: Normalized bounding box coordinates in the format [x_min, y_min, width, height]
     """
     y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)
     y[2] = y[2] - y[0]  # width
@@ -315,7 +222,23 @@ def xyxy2xywh(bbox):
     return y
 
 
-def absolute_to_relative(bbox, img_size):
+def _xywh_to_xywhc(bbox):
+    """
+    Converts bounding boxes from xywh to xywhc format.
+
+    Args:
+        bbox (list): Bounding box coordinates in the format [x_min, y_min, width, height].
+                     x_min,y_min are the top left corner.
+    Returns:
+        list: Normalized bounding box coordinates in the format [x_center, y_center, width, height].
+    """
+    y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)
+    y[0] = y[0] + y[2] / 2  # x center
+    y[1] = y[1] + y[3] / 2  # y center
+    return y
+
+
+def _absxywh_to_xywhc(bbox, img_size):
     """
     Converts absolute bounding box coordinates to relative coordinates.
 
@@ -337,9 +260,11 @@ def absolute_to_relative(bbox, img_size):
     return [x_center, y_center, width, height]
 
 
-def convert_minxywh_to_absxyxy(bbox, width, height):
+def _xywh_to_absxyxy(bbox, width, height):
     """
     Converts bounding box from [x_min, y_min, width, height] to [x1, y1, x2, y2] format.
+    Used for converting annotation bounding boxes to absolute pixel coordinates for
+    visualization and evaluation. (plot_box)
 
     Args:
         bbox (list): Bounding box in the format [x_min, y_min, width, height].
@@ -358,7 +283,25 @@ def convert_minxywh_to_absxyxy(bbox, width, height):
     return [int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height)]
 
 
-def scale_coords(img1_shape, coords, img0_shape, ratio_pad=None):
+def _normalize_bbox(bbox, image_sizes):
+    """
+    Converts absolute bounding box coordinates to relative coordinates.
+
+    Args:
+        bbox (list): Absolute bounding box coordinates.
+        image_sizes (tuple): Image size in the format (height, width).
+
+    Returns:
+        list: Normalized bounding box coordinates.
+    """
+    img_height, img_width = image_sizes
+    y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)
+    y[[0, 2]] = np.clip(y[[0, 2]] / img_width, 0, 1)
+    y[[1, 3]] = np.clip(y[[1, 3]] / img_height, 0, 1)
+    return y
+
+
+def _scale_coords(img1_shape, coords, img0_shape, ratio_pad=None):
     # Rescale coords (xyxy) from img1_shape to img0_shape
     if ratio_pad is None:  # calculate from img0_shape
         gain = min(img1_shape[0] / img0_shape[0], img1_shape[1] / img0_shape[1])  # gain  = old / new
@@ -370,11 +313,11 @@ def scale_coords(img1_shape, coords, img0_shape, ratio_pad=None):
     coords[:, [0, 2]] -= pad[0]  # x padding
     coords[:, [1, 3]] -= pad[1]  # y padding
     coords[:, :4] /= gain
-    clip_coords(coords, img0_shape)
+    _clip_coords(coords, img0_shape)
     return coords
 
 
-def clip_coords(boxes, shape):
+def _clip_coords(boxes, shape):
     # Clip bounding xyxy bounding boxes to image shape (height, width)
     if isinstance(boxes, torch.Tensor):  # faster individually
         boxes[:, 0].clamp_(0, shape[1])  # x1
@@ -386,33 +329,16 @@ def clip_coords(boxes, shape):
         boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, shape[0])  # y1, y2
 
 
-def normalize_boxes(bbox, image_sizes):
-    """
-    Converts absolute bounding box coordinates to relative coordinates.
-
-    Args:
-        bbox (list): Absolute bounding box coordinates.
-        img_size (tuple): Image size in the format (width, height).
-
-    Returns:
-        list: Normalized bounding box coordinates.
-    """
-    img_height, img_width  = image_sizes
-    y = bbox.clone() if isinstance(bbox, torch.Tensor) else np.copy(bbox)   
-    y[[0,2]] = np.clip(y[[0,2]] / img_width, 0, 1)
-    y[[1,3]] = np.clip(y[[1,3]] / img_height, 0, 1)
-    return y
-
 # ==============================================================================
 # MDV5
 # ==============================================================================
 
-def box_area(box):
+def _box_area(box):
     # box = xyxy(4,n)
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
-def box_iou(box1, box2):
+def _box_iou(box1, box2):
     # https://github.com/pytorch/vision/blob/master/torchvision/ops/boxes.py
     """
     Return intersection-over-union (Jaccard index) of boxes.
@@ -430,68 +356,17 @@ def box_iou(box1, box2):
     inter = (torch.min(a2, b2) - torch.max(a1, b1)).clamp(0).prod(2)
 
     # IoU = inter / (area1 + area2 - inter)
-    return inter / (box_area(box1.T)[:, None] + box_area(box2.T) - inter)
+    return inter / (_box_area(box1.T)[:, None] + _box_area(box2.T) - inter)
 
 
-# for false positive detection
-def get_iou(bb1, bb2):
-    """
-    Calculates the intersection over union (IoU) of two bounding boxes.
-
-    Adapted from:
-
-    https://stackoverflow.com/questions/25349178/calculating-percentage-of-bounding-box-overlap-for-image-detector-evaluation
-
-    Args:
-        bb1 (list): [x_min, y_min, width_of_box, height_of_box]
-        bb2 (list): [x_min, y_min, width_of_box, height_of_box]
-
-    Returns:
-        float: intersection_over_union, a float in [0, 1]
-    """
-
-    bb1 = xywh2xyxy(bb1)
-    bb2 = xywh2xyxy(bb2)
-
-    assert bb1[0] < bb1[2], 'Malformed bounding box (x2 >= x1)'
-    assert bb1[1] < bb1[3], 'Malformed bounding box (y2 >= y1)'
-    assert bb2[0] < bb2[2], 'Malformed bounding box (x2 >= x1)'
-    assert bb2[1] < bb2[3], 'Malformed bounding box (y2 >= y1)'
-
-    # Determine the coordinates of the intersection rectangle
-    x_left = max(bb1[0], bb2[0])
-    y_top = max(bb1[1], bb2[1])
-    x_right = min(bb1[2], bb2[2])
-    y_bottom = min(bb1[3], bb2[3])
-
-    if x_right < x_left or y_bottom < y_top:
-        return 0.0
-
-    # The intersection of two axis-aligned bounding boxes is always an
-    # axis-aligned bounding box
-    intersection_area = (x_right - x_left) * (y_bottom - y_top)
-
-    # Compute the area of both AABBs
-    bb1_area = (bb1[2] - bb1[0]) * (bb1[3] - bb1[1])
-    bb2_area = (bb2[2] - bb2[0]) * (bb2[3] - bb2[1])
-
-    # Compute the intersection over union by taking the intersection
-    # area and dividing it by the sum of prediction + ground-truth
-    # areas - the intersection area.
-    iou = intersection_area / float(bb1_area + bb2_area - intersection_area)
-    assert iou >= 0.0, 'Illegal IOU < 0'
-    assert iou <= 1.0, 'Illegal IOU > 1'
-    return iou
-
-
-def non_max_suppression(prediction,
-                        conf_thres=0.25,
-                        iou_thres=0.45,
-                        classes=None,
-                        agnostic=False,
-                        multi_label=False,
-                        labels=(),
-                        max_det=300):
+def _non_max_suppression(prediction,
+                         conf_thres=0.25,
+                         iou_thres=0.45,
+                         classes=None,
+                         agnostic=False,
+                         multi_label=False,
+                         labels=(),
+                         max_det=300):
     """Non-Maximum Suppression (NMS) on inference results to reject overlapping bounding boxes
 
     Returns:
@@ -509,7 +384,6 @@ def non_max_suppression(prediction,
     # min_wh = 2  # (pixels) minimum box width and height
     max_wh = 7680  # (pixels) maximum box width and height
     max_nms = 30000  # maximum number of boxes into torchvision.ops.nms()
-    
 
     redundant = True  # require redundant detections
     multi_label &= nc > 1  # multiple labels per box (adds 0.5ms/img)
@@ -538,7 +412,7 @@ def non_max_suppression(prediction,
         x[:, 5:] *= x[:, 4:5]  # conf = obj_conf * cls_conf
 
         # Box (center x, center y, width, height) to (x1, y1, x2, y2)
-        box = xywhc2xyxy(x[:, :4])
+        box = _xywhc_to_xyxy(x[:, :4])
 
         # Detections matrix nx6 (xyxy, conf, cls)
         if multi_label:
@@ -571,7 +445,7 @@ def non_max_suppression(prediction,
             i = i[:max_det]
         if merge and (1 < n < 3E3):  # Merge NMS (boxes merged using weighted mean)
             # update boxes as boxes(i,4) = weights(i,n) * boxes(n,4)
-            iou = box_iou(boxes[i], boxes) > iou_thres  # iou matrix
+            iou = _box_iou(boxes[i], boxes) > iou_thres  # iou matrix
             weights = iou * scores[None]  # box weights
             x[i, :4] = torch.mm(weights, x[:, :4]).float() / weights.sum(1, keepdim=True)  # merged boxes
             if redundant:
@@ -581,16 +455,18 @@ def non_max_suppression(prediction,
 
     return output
 
+
 # ==============================================================================
 # Augmentations
 # ==============================================================================
 
-def letterbox(im: np.ndarray, new_shape = (640, 640),
-              color = (114, 114, 114),
-              auto: bool = True,
-              scaleFill: bool = False,
-              scaleup: bool = True,
-              stride: int = 32):
+def _letterbox(im: np.ndarray,
+               new_shape: tuple = (640, 640),
+               color: tuple = (114, 114, 114),
+               auto: bool = True,
+               scaleFill: bool = False,
+               scaleup: bool = True,
+               stride: int = 32):
     # Resize and pad image while meeting stride-multiple constraints
     shape = im.shape[:2]  # current shape [height, width]
     if isinstance(new_shape, int):
@@ -623,7 +499,7 @@ def letterbox(im: np.ndarray, new_shape = (640, 640),
     return im, ratio, (dw, dh)
 
 
-def scale_letterbox(bbox, resized_shape, original_shape):
+def _scale_letterbox(bbox, resized_shape, original_shape):
     """
     Converts bounding box coordinates from a resized, letterboxed image space
     back to the original image's coordinate space. Assumes input coordinates
@@ -647,7 +523,7 @@ def scale_letterbox(bbox, resized_shape, original_shape):
     # Convert to numpy array if it's a tensor
     if isinstance(bbox, torch.Tensor):
         bbox = bbox.cpu().numpy()
-    
+
     if isinstance(resized_shape, torch.Tensor):
         resized_shape = resized_shape.cpu().numpy()
 
@@ -655,7 +531,7 @@ def scale_letterbox(bbox, resized_shape, original_shape):
         original_shape = original_shape.cpu().numpy()
 
     # Convert input xywh (top-left corner) to xyxy
-    xyxy_coords = xywh2xyxy(bbox)
+    xyxy_coords = _xywh_to_xyxy(bbox)
 
     # Calculate the scaling ratio and padding
     ratio = min(resized_shape[0] / original_shape[0], resized_shape[1] / original_shape[1])
@@ -665,22 +541,23 @@ def scale_letterbox(bbox, resized_shape, original_shape):
 
     # Remove padding from coordinates
     xyxy_coords[[0, 2]] -= (dw / resized_shape[1])
-    xyxy_coords[[1, 3]] -= (dh /resized_shape[0])
+    xyxy_coords[[1, 3]] -= (dh / resized_shape[0])
 
     # Scale to original image size
-    xyxy_coords[[0, 2]] = xyxy_coords[[0, 2]] *  resized_shape[1]/new_unpad_shape[1]
-    xyxy_coords[[1, 3]] = xyxy_coords[[1, 3]] *  resized_shape[0]/new_unpad_shape[0]
+    xyxy_coords[[0, 2]] = xyxy_coords[[0, 2]] * resized_shape[1] / new_unpad_shape[1]
+    xyxy_coords[[1, 3]] = xyxy_coords[[1, 3]] * resized_shape[0] / new_unpad_shape[0]
 
     # Clip coordinates to be within the original image dimensions
-    xyxy_coords[[0, 2]] = np.clip(xyxy_coords[[0, 2]], 0, 1)  
-    xyxy_coords[[1, 3]] = np.clip(xyxy_coords[[1, 3]], 0, 1) 
+    xyxy_coords[[0, 2]] = np.clip(xyxy_coords[[0, 2]], 0, 1)
+    xyxy_coords[[1, 3]] = np.clip(xyxy_coords[[1, 3]], 0, 1)
 
     # Convert final xyxy to xywh (top-left corner)
-    xywh_coords = xyxy2xywh(xyxy_coords)
+    xywh_coords = _xyxy_to_xywh(xyxy_coords)
 
     return xywh_coords
 
-def exif_transpose(image):
+
+def _exif_transpose(image):
     """
     Transpose a PIL image accordingly if it has an EXIF Orientation tag.
     Inplace version of https://github.com/python-pillow/Pillow/blob/master/src/PIL/ImageOps.py exif_transpose()
@@ -704,3 +581,44 @@ def exif_transpose(image):
             del exif[0x0112]
             image.info["exif"] = exif.tobytes()
     return image
+
+
+# ==============================================================================
+# IOU
+# ==============================================================================
+
+def get_iou(bb1, bb2):
+    """
+    Calculates the intersection over union (IoU) of two bounding boxes.
+    Adapted from:
+    https://stackoverflow.com/questions/25349178/calculating-percentage-of-bounding-box-overlap-for-image-detector-evaluation
+
+    Args:
+        bb1 (list): [x_min, y_min, width_of_box, height_of_box]
+        bb2 (list): [x_min, y_min, width_of_box, height_of_box]
+
+    Returns:
+        float: intersection_over_union, a float in [0, 1]
+    """
+    bb1 = _xywh_to_xyxy(np.array(bb1, dtype=float))
+    bb2 = _xywh_to_xyxy(np.array(bb2, dtype=float))
+
+    assert bb1[0] < bb1[2], 'Malformed bounding box (x2 >= x1)'
+    assert bb1[1] < bb1[3], 'Malformed bounding box (y2 >= y1)'
+    assert bb2[0] < bb2[2], 'Malformed bounding box (x2 >= x1)'
+    assert bb2[1] < bb2[3], 'Malformed bounding box (y2 >= y1)'
+
+    x_left = max(bb1[0], bb2[0])
+    y_top = max(bb1[1], bb2[1])
+    x_right = min(bb1[2], bb2[2])
+    y_bottom = min(bb1[3], bb2[3])
+
+    if x_right < x_left or y_bottom < y_top:
+        return 0.0
+
+    intersection_area = (x_right - x_left) * (y_bottom - y_top)
+    bb1_area = (bb1[2] - bb1[0]) * (bb1[3] - bb1[1])
+    bb2_area = (bb2[2] - bb2[0]) * (bb2[3] - bb2[1])
+
+    iou = intersection_area / float(bb1_area + bb2_area - intersection_area)
+    return iou
