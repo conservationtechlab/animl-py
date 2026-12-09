@@ -7,7 +7,6 @@ import json
 from typing import Optional, Union
 import pandas as pd
 import numpy as np
-import timm
 
 from pathlib import Path
 from time import time
@@ -122,13 +121,7 @@ def load_classifier(model_path: str,
                 labels = list(checkpoint['labels'])
                 class_list = pd.DataFrame({'class': labels})
 
-                backbone = timm.create_model(
-                    "vit_base_patch16_dinov3_qkvb",
-                    pretrained=False,
-                    num_classes=0,
-                    img_size=224
-                )
-
+                model = DinoV3Head(len(labels))
                 state = checkpoint['model_state_dict']
 
                 # Extract the DINOv3 backbone weights
@@ -139,10 +132,8 @@ def load_classifier(model_path: str,
                 }
 
                 converted = checkpoint_filter_fn(
-                    backbone_state, backbone
+                    backbone_state, model.backbone
                 )
-
-                model = DinoV3Head(backbone, len(labels))
 
                 converted_state = {
                     f"backbone.{k}": v

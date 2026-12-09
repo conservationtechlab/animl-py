@@ -54,10 +54,16 @@ class DinoV3Head(nn.Module):
     Backbone = DINOv3 ViT.
     Head input = concat([CLS], mean(patch_tokens)) -> dim = 2 * embed_dim
     """
-    def __init__(self, backbone: nn.Module, num_classes: int):
+    def __init__(self, num_classes: int):
         super().__init__()
-        self.backbone = backbone
-        embed_dim = backbone.embed_dim  # DINOv3 ViT exposes embed_dim
+        self.backbone = timm.create_model(
+                            "vit_base_patch16_dinov3_qkvb",
+                            pretrained=False,
+                            num_classes=0,
+                            img_size=224
+                        )
+
+        embed_dim = self.backbone.embed_dim  # DINOv3 ViT exposes embed_dim
 
         self.classifier = (
             nn.Linear(embed_dim * 2, num_classes) if num_classes > 0 else nn.Identity()
