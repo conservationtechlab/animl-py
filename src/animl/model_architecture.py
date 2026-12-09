@@ -65,17 +65,23 @@ class DinoV3Head(nn.Module):
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
         """
-        Return logits for classification."""
-        # get_intermediate_layers returns a list; take last requested layer
-        seq = self.backbone.get_intermediate_layers(pixel_values, n=1)[0]  # [B, 1+N, D]
+        DINOv3 ViT forward pass. Returns logits for classification.
+        Same pooling as DeepForestVisionV2
+        """
+        # Forward pass through the DINOv3 backbone to get the sequence of tokens
+        seq = self.backbone.forward_features(pixel_values)
 
+        # Remove CLS and Register tokens
+        seq = seq[:, self.backbone.num_prefix_tokens:]
+
+        # Deep forest Vision V2 pooling
         cls_token = seq[:, 0]          # [B, D]
-        patch_tokens = seq[:, 1:]      # [B, N, D]
+        patch_tokens = seq[:, 1:]  # [B, N, D]
         pooled_patches = patch_tokens.mean(dim=1)  # [B, D]
 
         x = torch.cat([cls_token, pooled_patches], dim=1)  # [B, 2D]
-        logits = self.classifier(x)
-        return logits
+
+        return self.classifier(x)
 
 
 class ConvNeXtBase(nn.Module):

@@ -7,8 +7,11 @@ import json
 from typing import Optional, Union
 import pandas as pd
 import numpy as np
+import timm
+
 from pathlib import Path
 from time import time
+from timm.models.eva import checkpoint_filter_fn
 from tqdm import tqdm
 
 import torch
@@ -27,8 +30,6 @@ def load_classifier(model_path: str,
                     device: Optional[str] = None,
                     architecture: str = "efficientnet_v2_m",
                     quiet: bool = True,
-                    *,
-                    dinov3_repo_dir: Optional[str] = None,
                     ):
     '''
     Creates a model instance and loads the latest model state weights.
@@ -117,19 +118,44 @@ def load_classifier(model_path: str,
                 model.to(device)
                 model.eval()
             elif architecture == "dinov3_vitb16":
-                if dinov3_repo_dir is None:
-                    raise ValueError("no PATH to dinov3 repo provided, can't load dinov3 model")
                 checkpoint = torch.load(model_path, map_location=device, weights_only=True)
                 labels = list(checkpoint['labels'])
                 class_list = pd.DataFrame({'class': labels})
 
-                backbone = torch.hub.load(
-                    str(dinov3_repo_dir),
-                    'dinov3_vitb16',
-                    source="local",
-                    pretrained=False)
+                backbone = timm.create_model(
+                    "vit_base_patch16_dinov3_qkvb",
+                    pretrained=False,
+                    num_classes=0,
+                    img_size=224
+                )
+
+                state = checkpoint['model_state_dict']
+
+                # Extract the DINOv3 backbone weights
+                backbone_state = {
+                    k.removeprefix("backbone."): v
+                    for k, v in state.items()
+                    if k.startswith("backbone.")
+                }
+
+                converted = checkpoint_filter_fn(
+                    backbone_state, backbone
+                )
+
                 model = DinoV3Head(backbone, len(labels))
-                model.load_state_dict(checkpoint['model_state_dict'], strict=True)
+
+                converted_state = {
+                    f"backbone.{k}": v
+                    for k, v in converted.items()
+                }
+
+                converted_state.update({
+                    k: v
+                    for k, v in state.items()
+                    if not k.startswith("backbone.")
+                })
+
+                model.load_state_dict(converted_state, strict=True)
                 model.to(device)
                 model.eval()
 

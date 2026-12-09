@@ -244,8 +244,7 @@ def from_config(config: str):
             cfg['classifier_file'],
             cfg.get('class_list', None),
             device=device,
-            architecture=cfg.get('architecture', 'efficientnet_v2_m'),
-            dinov3_repo_dir=cfg.get('dinov3_repo_dir'))
+            architecture=cfg.get('architecture', 'efficientnet_v2_m'))
 
         predictions_output = classification.classify(classifier,
                                                      animals,
