@@ -4,7 +4,6 @@ Automated Pipeline Functions
 @ Kyra Swanson 2023
 """
 import pandas as pd
-from pathlib import Path
 
 from animl import (classification, detection, export, file_management,
                    video_processing, model_architecture)
@@ -22,7 +21,8 @@ def from_paths(image_dir: str,
                sort: bool = False,
                visualize: bool = False,
                sequence: bool = False,
-               detect_only: bool = False) -> pd.DataFrame:
+               detect_only: bool = False,
+               detector_type: str = "mdv5") -> pd.DataFrame:
     """
     This function is the main method to invoke all the sub functions
     to create a working directory for the image directory.
@@ -37,6 +37,9 @@ def from_paths(image_dir: str,
         sort (bool): toggle option to create symlinks
         visualize (bool): if True, run visualization
         sequence (bool): if True, run sequence_classification
+        detect_only (bool): if True, stop after detection
+        detector_type (str): detector model type, see detection.load_detector(),
+            e.g. "mdv5" or "mdv1000-sorrel". Applies to .pt and .onnx files alike.
 
     Returns:
         pandas.DataFrame: Concatenated dataframe of animal and empty detections
@@ -56,11 +59,7 @@ def from_paths(image_dir: str,
     if (file_management.check_file(working_dir.detections, output_type="Detections")):
         detections = file_management.load_data(working_dir.detections)
     else:
-        detector_ext = Path(detector_file).suffix.lower()
-        if detector_ext == '.onnx':
-            detector = detection.load_detector(detector_file, "onnx", device=None)
-        else:
-            detector = detection.load_detector(detector_file, model_type="mdv5", device=None)
+        detector = detection.load_detector(detector_file, model_type=detector_type, device=None)
         md_results = detection.detect(detector,
                                       all_frames,
                                       resize_height=model_architecture.MEGADETECTORv5_SIZE,
