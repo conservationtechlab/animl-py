@@ -6,6 +6,7 @@ Class Definitions for Species Classification
 import open_clip
 from peft import LoraConfig, get_peft_model
 import timm
+from timm.models.eva import checkpoint_filter_fn
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -52,7 +53,8 @@ class EfficientNet(nn.Module):
 class DinoV3Head(nn.Module):
     """
     Backbone = DINOv3 ViT.
-    Head input = concat([CLS], mean(patch_tokens)) -> dim = 2 * embed_dim
+    Head input = concat(first patch token, mean(remaining patch tokens)) -> dim = 2 * embed_dim
+    (matches the pooling the DeepForestVisionV2 head was trained with; see forward)
     """
     def __init__(self, num_classes: int):
         super().__init__()
@@ -69,23 +71,59 @@ class DinoV3Head(nn.Module):
             nn.Linear(embed_dim * 2, num_classes) if num_classes > 0 else nn.Identity()
         )
 
-    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+    @classmethod
+    def convert_checkpoint(cls, in_path: str, out_path: str):
         """
-        DINOv3 ViT forward pass. Returns logits for classification.
-        Same pooling as DeepForestVisionV2
+        One-time conversion of a checkpoint saved with Meta's original DINOv3 backbone
+        (e.g. DeepForestVisionV2.pth) into timm format, so it can be loaded directly
+        with load_state_dict.
+
+        Args:
+            in_path (str): path to original checkpoint with 'labels' and 'model_state_dict'
+            out_path (str): path to save converted checkpoint
+        """
+        checkpoint = torch.load(in_path, map_location='cpu', weights_only=True)
+        state = checkpoint['model_state_dict']
+        model = cls(len(checkpoint['labels']))
+
+        backbone_state = {k.removeprefix("backbone."): v
+                          for k, v in state.items() if k.startswith("backbone.")}
+        converted = {f"backbone.{k}": v
+                     for k, v in checkpoint_filter_fn(backbone_state, model.backbone).items()}
+        converted.update({k: v for k, v in state.items() if not k.startswith("backbone.")})
+
+        # strict load verifies every key was mapped
+        model.load_state_dict(converted, strict=True)
+        torch.save({'labels': list(checkpoint['labels']),
+                    'model_state_dict': model.state_dict()}, out_path)
+
+    def forward(self, pixel_values: torch.Tensor, embed: bool = False) -> torch.Tensor:
+        """
+        DINOv3 ViT forward pass. Same pooling as DeepForestVisionV2
+
+        Args:
+            pixel_values (torch.Tensor): batch of images [B, 3, H, W]
+            embed (bool): if True, return the pooled embeddings [B, 2D] instead of logits
+
+        Returns:
+            torch.Tensor: logits [B, num_classes], or embeddings [B, 2D] if embed=True
         """
         # Forward pass through the DINOv3 backbone to get the sequence of tokens
         seq = self.backbone.forward_features(pixel_values)
 
-        # Remove CLS and Register tokens
-        seq = seq[:, self.backbone.num_prefix_tokens:]
+        # seq = [CLS, 4 register tokens, patch tokens]; drop CLS and registers
+        patch_tokens = seq[:, self.backbone.num_prefix_tokens:]  # [B, N, D]
 
-        # Deep forest Vision V2 pooling
-        cls_token = seq[:, 0]          # [B, D]
-        patch_tokens = seq[:, 1:]  # [B, N, D]
-        pooled_patches = patch_tokens.mean(dim=1)  # [B, D]
+        # DeepForestVisionV2 pooling: first patch token + mean of the remaining patches.
+        # The real CLS token is not used. This looks unintended, but the DFV2 head was
+        # likely trained this way (it scores better and more confidently than CLS + mean
+        # of all patches), so keep it unless the head is retrained.
+        first_patch = patch_tokens[:, 0]               # [B, D]
+        pooled_patches = patch_tokens[:, 1:].mean(dim=1)  # [B, D]
 
-        x = torch.cat([cls_token, pooled_patches], dim=1)  # [B, 2D]
+        x = torch.cat([first_patch, pooled_patches], dim=1)  # [B, 2D]
+        if embed:
+            return x
 
         return self.classifier(x)
 

@@ -7,10 +7,8 @@ import json
 from typing import Optional, Union
 import pandas as pd
 import numpy as np
-
 from pathlib import Path
 from time import time
-from timm.models.eva import checkpoint_filter_fn
 from tqdm import tqdm
 
 import torch
@@ -28,8 +26,7 @@ def load_classifier(model_path: str,
                     classes: Union[int, str, Path, pd.DataFrame],
                     device: Optional[str] = None,
                     architecture: str = "efficientnet_v2_m",
-                    quiet: bool = True,
-                    ):
+                    quiet: bool = True):
     '''
     Creates a model instance and loads the latest model state weights.
 
@@ -122,31 +119,10 @@ def load_classifier(model_path: str,
                 class_list = pd.DataFrame({'class': labels})
 
                 model = DinoV3Head(len(labels))
-                state = checkpoint['model_state_dict']
-
-                # Extract the DINOv3 backbone weights
-                backbone_state = {
-                    k.removeprefix("backbone."): v
-                    for k, v in state.items()
-                    if k.startswith("backbone.")
-                }
-
-                converted = checkpoint_filter_fn(
-                    backbone_state, model.backbone
-                )
-
-                converted_state = {
-                    f"backbone.{k}": v
-                    for k, v in converted.items()
-                }
-
-                converted_state.update({
-                    k: v
-                    for k, v in state.items()
-                    if not k.startswith("backbone.")
-                })
-
-                model.load_state_dict(converted_state, strict=True)
+                if 'backbone.storage_tokens' in checkpoint['model_state_dict']:
+                    raise ValueError(f"{model_path} uses the original DINOv3 format. Convert it to timm format first with "
+                                     "animl.model_architecture.DinoV3Head.convert_checkpoint(in_path, out_path)")
+                model.load_state_dict(checkpoint['model_state_dict'], strict=True)
                 model.to(device)
                 model.eval()
 
