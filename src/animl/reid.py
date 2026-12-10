@@ -16,7 +16,7 @@ from scipy.spatial.distance import cdist
 import torch.nn.functional as F
 
 from animl.model_architecture import MiewIdNet, MIEWID_SIZE
-from animl.utils.general import get_torch_device, get_onnx_device
+from animl.utils.general import get_torch_device, get_onnx_device, get_model_framework
 from animl.generator import manifest_dataloader
 
 
@@ -35,7 +35,8 @@ def load_miew(file_path: str,
     if Path(file_path).suffix == '.onnx':
         providers = get_onnx_device(user_set=device)
         miew = ort.InferenceSession(file_path, providers=providers)
-        miew.architecture = 'onnx'  # treat like generic onnx model
+        miew.architecture = 'miewid'
+        miew.framework = 'onnx'
         return miew
 
     else:
@@ -46,6 +47,7 @@ def load_miew(file_path: str,
         miew.to(device)
         miew.device = device
         miew.architecture = 'miewid'
+        miew.framework = 'pytorch'
         miew.load_state_dict(weights, strict=False)
         miew.eval()
     return miew
@@ -69,14 +71,16 @@ def extract_miew_embeddings(miew_model,
         device (str): device to run model on
 
     Returns:
-        output (np.ndarray): array of extracted embeddings
+        output (np.ndarray): one embedding per manifest row, NaN for rows that failed to load
     """
     if not {file_col}.issubset(manifest.columns):
         raise ValueError(f"DataFrame must contain '{file_col}' column.")
 
     output = []
+    rows = []  # manifest row of each embedding
+    failed_rows = []
 
-    if miew_model.architecture == 'onnx':
+    if get_model_framework(miew_model) == 'onnx':
         dataloader = manifest_dataloader(manifest,
                                          file_col=file_col,
                                          crop=True,
@@ -88,13 +92,14 @@ def extract_miew_embeddings(miew_model,
                                          num_workers=num_workers)
         for _, batch in tqdm(enumerate(dataloader), total=len(dataloader)):
             collated, failed = batch
+            failed_rows.extend(failed)
             if collated is None:  # entire batch was bad
                 continue
             img = collated[0].numpy()
             inp = miew_model.get_inputs()[0]
             emb = miew_model.run(None, {inp.name: img})[0]
             output.extend(emb)
-        output = np.vstack(output)
+            rows.extend(collated[-1].tolist())
     else:
         device = get_torch_device(user_set=device)
         dataloader = manifest_dataloader(manifest,
@@ -109,12 +114,22 @@ def extract_miew_embeddings(miew_model,
         with torch.no_grad():
             for _, batch in tqdm(enumerate(dataloader), total=len(dataloader)):
                 collated, failed = batch
+                failed_rows.extend(failed)
                 if collated is None:  # entire batch was bad
                     continue
                 img = collated[0]
                 emb = miew_model.extract_feat(img.to(device))
                 output.extend(emb.detach().cpu().numpy())
-        output = np.vstack(output)
+                rows.extend(collated[-1].tolist())
+
+    if len(output) == 0:
+        raise ValueError("None of the images could be loaded; see failed rows above.")
+    if len(failed_rows) > 0:
+        print(f"Warning: {len(failed_rows)} images could not be loaded, their embeddings are NaN.")
+    # one embedding per manifest row, NaN for rows that failed to load
+    emb = np.vstack(output)
+    output = np.full((len(manifest), emb.shape[1]), np.nan, dtype=np.float32)
+    output[rows] = emb
     return output
 
 

@@ -17,6 +17,7 @@ from PIL import Image
 
 from animl.export import (
     export_camptrapdp,
+    export_camtrapdp,
     export_coco,
     export_folders,
     export_megadetector,
@@ -68,8 +69,8 @@ def _make_megadetector_manifest():
     })
 
 
-def _make_camptrapdp_manifest():
-    """Return a minimal manifest for export_camptrapdp."""
+def _make_camtrapdp_manifest():
+    """Return a minimal manifest for export_camtrapdp."""
     return pd.DataFrame({
         'filepath': ['/tmp/img0.jpg', '/tmp/img0.jpg', '/tmp/img1.jpg'],
         'filename': ['img0.jpg', 'img0.jpg', 'img1.jpg'],
@@ -190,6 +191,40 @@ class TestExportCoco(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 export_coco(bad_manifest, self.class_list.copy(), out_file)
 
+    def test_annotation_category_id_matches_prediction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = export_coco(self.manifest.copy(), self.class_list.copy(), Path(tmp) / 'coco.json')
+        self.assertTrue(all(a['category_id'] == 1 for a in result['annotations']))
+
+    def test_string_category_keys_from_r_are_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = export_coco(self.manifest.copy(), {'0': 'empty', '1': 'deer'}, Path(tmp) / 'coco.json')
+        self.assertEqual(sorted(c['id'] for c in result['categories']), [0, 1])
+        self.assertTrue(all(a['category_id'] == 1 for a in result['annotations']))
+
+    def test_unknown_prediction_gets_category_id_minus_one(self):
+        manifest = self.manifest.copy()
+        manifest['prediction'] = 'moose'
+        with tempfile.TemporaryDirectory() as tmp:
+            result = export_coco(manifest, self.class_list.copy(), Path(tmp) / 'coco.json')
+        self.assertTrue(all(a['category_id'] == -1 for a in result['annotations']))
+
+    def test_bbox_is_absolute_xywh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = export_coco(self.manifest.copy(), self.class_list.copy(), Path(tmp) / 'coco.json')
+        ann = result['annotations'][0]
+        # relative [0.1, 0.1, 0.2, 0.2] on a 640x480 image
+        for got, expected in zip(ann['bbox'], [64, 48, 128, 96]):
+            self.assertAlmostEqual(got, expected)
+        self.assertAlmostEqual(ann['area'], 128 * 96)
+
+    def test_one_image_entry_per_file_with_multiple_detections(self):
+        manifest = pd.concat([self.manifest, self.manifest], ignore_index=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = export_coco(manifest, self.class_list.copy(), Path(tmp) / 'coco.json')
+        self.assertEqual(len(result['images']), manifest['filepath'].nunique())
+        self.assertEqual(len(result['annotations']), len(manifest))
+
     def test_nan_bbox_rows_skipped_in_annotations(self):
         manifest = _make_coco_manifest(n=2)
         # Make first row have NaN bbox
@@ -270,52 +305,58 @@ class TestExportMegadetector(unittest.TestCase):
         self.assertEqual(data['info']['detector'], 'TestDetector')
 
 
-class TestExportCamptrapdp(unittest.TestCase):
+class TestExportCamtrapdp(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.manifest = _make_camptrapdp_manifest()
+        cls.manifest = _make_camtrapdp_manifest()
 
     def test_media_csv_created(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             self.assertTrue((Path(tmp) / 'media.csv').exists())
 
     def test_observations_csv_created(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             self.assertTrue((Path(tmp) / 'observations.csv').exists())
 
     def test_datapackage_json_created(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             self.assertTrue((Path(tmp) / 'datapackage.json').exists())
 
     def test_media_csv_has_one_row_per_unique_filepath(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             media_df = pd.read_csv(Path(tmp) / 'media.csv')
         unique_filepaths = self.manifest['filepath'].nunique()
         self.assertEqual(len(media_df), unique_filepaths)
 
     def test_observations_csv_has_one_row_per_manifest_row(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             obs_df = pd.read_csv(Path(tmp) / 'observations.csv')
         self.assertEqual(len(obs_df), len(self.manifest))
 
     def test_datapackage_json_is_valid(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp)
             with open(Path(tmp) / 'datapackage.json') as f:
                 data = json.load(f)
         self.assertIsInstance(data, dict)
 
     def test_file_public_flag_propagated(self):
         with tempfile.TemporaryDirectory() as tmp:
-            export_camptrapdp(self.manifest.copy(), out_dir=tmp, file_public=True)
+            export_camtrapdp(self.manifest.copy(), out_dir=tmp, file_public=True)
             media_df = pd.read_csv(Path(tmp) / 'media.csv')
         self.assertTrue(media_df['filePublic'].all())
+
+    def test_deprecated_misspelled_alias_warns_and_exports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertWarns(DeprecationWarning):
+                export_camptrapdp(self.manifest.copy(), out_dir=tmp)
+            self.assertTrue((Path(tmp) / 'datapackage.json').exists())
 
 
 class TestExportFolders(unittest.TestCase):
