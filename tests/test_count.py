@@ -5,7 +5,7 @@ Unit tests for animl/count.py
 """
 import unittest
 import pandas as pd
-from animl.count import count_detections, deduplicate, detect_emergence, emergence_density_curve
+from animl.count import count_detections, deduplicate, detect_first_appearance, first_appearance_density_curve
 from animl.utils.general import get_iou
 
 
@@ -54,7 +54,7 @@ def _make_detections_lookup_df(sequences, station='station1',
                                minutes_apart=10):
     """Return a detections-style DataFrame with one row per sequence,
     used purely for the sequence -> station/datetime/filename lookup
-    inside detect_emergence()."""
+    inside detect_first_appearance()."""
     base = pd.Timestamp(start)
     rows = []
     for i, seq in enumerate(sequences):
@@ -191,11 +191,11 @@ class TestCountDetections(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# detect_emergence
+# detect_first_appearance
 # ---------------------------------------------------------------------------
 
-class TestDetectEmergence(unittest.TestCase):
-    """Tests for detect_emergence()."""
+class TestDetectFirstAppearance(unittest.TestCase):
+    """Tests for detect_first_appearance()."""
 
     def test_raises_on_missing_target_class(self):
         """Should raise ValueError if target_class isn't a counts column."""
@@ -203,45 +203,45 @@ class TestDetectEmergence(unittest.TestCase):
         counts = _make_counts_df(sequences, [0, 0, 0, 0, 0])
         detections = _make_detections_lookup_df(sequences)
         with self.assertRaises(ValueError):
-            detect_emergence(counts, detections, target_class='nonexistent')
+            detect_first_appearance(counts, detections, target_class='nonexistent')
 
-    def test_no_emergence_when_all_zero(self):
-        """No emergence should be detected if target_class is always 0."""
+    def test_no_first_appearance_when_all_zero(self):
+        """No first appearance should be detected if target_class is always 0."""
         sequences = list(range(30))
         counts = _make_counts_df(sequences, [0] * 30)
         detections = _make_detections_lookup_df(sequences)
-        result = detect_emergence(
+        result = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
             density_threshold=0.3, sustained_windows=2,
         )
         self.assertEqual(len(result), 1)
-        self.assertFalse(result.iloc[0]['emerged'])
-        self.assertIsNone(result.iloc[0]['emergence_sequence'])
+        self.assertFalse(result.iloc[0]['appeared'])
+        self.assertIsNone(result.iloc[0]['first_appearance_sequence'])
 
-    def test_emergence_detected_after_sustained_presence(self):
-        """Emergence should be detected once density crosses threshold
+    def test_first_appearance_detected_after_sustained_presence(self):
+        """First appearance should be detected once density crosses threshold
         and stays crossed for the required number of windows."""
         sequences = list(range(40))
         juv_values = [0] * 20 + [1] * 20
         counts = _make_counts_df(sequences, juv_values)
         detections = _make_detections_lookup_df(sequences)
 
-        result = detect_emergence(
+        result = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
             density_threshold=0.5, sustained_windows=2,
         )
         self.assertEqual(len(result), 1)
         row = result.iloc[0]
-        self.assertTrue(row['emerged'])
-        self.assertGreaterEqual(row['emergence_sequence'], 15)
-        self.assertIsNotNone(row['emergence_datetime'])
-        self.assertIsNotNone(row['emergence_filename'])
+        self.assertTrue(row['appeared'])
+        self.assertGreaterEqual(row['first_appearance_sequence'], 15)
+        self.assertIsNotNone(row['first_appearance_datetime'])
+        self.assertIsNotNone(row['first_appearance_filename'])
 
-    def test_isolated_fluke_does_not_trigger_emergence(self):
+    def test_isolated_fluke_does_not_trigger_first_appearance(self):
         """A single isolated detection surrounded by zeros should not be
-        enough to declare emergence, since it won't sustain across
+        enough to declare first appearance, since it won't sustain across
         multiple windows."""
         sequences = list(range(40))
         juv_values = [0] * 40
@@ -249,33 +249,33 @@ class TestDetectEmergence(unittest.TestCase):
         counts = _make_counts_df(sequences, juv_values)
         detections = _make_detections_lookup_df(sequences)
 
-        result = detect_emergence(
+        result = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
             density_threshold=0.3, sustained_windows=3,
         )
-        self.assertFalse(result.iloc[0]['emerged'])
+        self.assertFalse(result.iloc[0]['appeared'])
 
     def test_density_metric_sum_vs_fraction(self):
-        """'sum' and 'fraction' metrics should both detect emergence but
+        """'sum' and 'fraction' metrics should both detect first appearance but
         can differ in exact timing/threshold scale."""
         sequences = list(range(40))
         juv_values = [0] * 20 + [2] * 20
         counts = _make_counts_df(sequences, juv_values)
         detections = _make_detections_lookup_df(sequences)
 
-        result_fraction = detect_emergence(
+        result_fraction = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5, density_metric='fraction',
             density_threshold=0.5, sustained_windows=2,
         )
-        result_sum = detect_emergence(
+        result_sum = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5, density_metric='sum',
             density_threshold=10.0, sustained_windows=2,
         )
-        self.assertTrue(result_fraction.iloc[0]['emerged'])
-        self.assertTrue(result_sum.iloc[0]['emerged'])
+        self.assertTrue(result_fraction.iloc[0]['appeared'])
+        self.assertTrue(result_sum.iloc[0]['appeared'])
 
     def test_invalid_density_metric_raises(self):
         """An unrecognized density_metric string should raise ValueError."""
@@ -283,7 +283,7 @@ class TestDetectEmergence(unittest.TestCase):
         counts = _make_counts_df(sequences, [1] * 20)
         detections = _make_detections_lookup_df(sequences)
         with self.assertRaises(ValueError):
-            detect_emergence(
+            detect_first_appearance(
                 counts, detections, target_class='owl_juvenile',
                 density_metric='bogus',
             )
@@ -304,7 +304,7 @@ class TestDetectEmergence(unittest.TestCase):
             _make_detections_lookup_df(seq_b, station='stationB'),
         ]).reset_index(drop=True)
 
-        result = detect_emergence(
+        result = detect_first_appearance(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
             density_threshold=0.5, sustained_windows=2,
@@ -315,16 +315,16 @@ class TestDetectEmergence(unittest.TestCase):
 
         row_a = result[result['station'] == 'stationA'].iloc[0]
         row_b = result[result['station'] == 'stationB'].iloc[0]
-        self.assertTrue(row_a['emerged'])
-        self.assertFalse(row_b['emerged'])
+        self.assertTrue(row_a['appeared'])
+        self.assertFalse(row_b['appeared'])
 
 
 # ---------------------------------------------------------------------------
-# emergence_density_curve
+# first_appearance_density_curve
 # ---------------------------------------------------------------------------
 
-class TestEmergenceDensityCurve(unittest.TestCase):
-    """Tests for emergence_density_curve()."""
+class TestFirstAppearanceDensityCurve(unittest.TestCase):
+    """Tests for first_appearance_density_curve()."""
 
     def test_returns_one_row_per_window(self):
         """Should return multiple window rows for a long enough sequence."""
@@ -332,7 +332,7 @@ class TestEmergenceDensityCurve(unittest.TestCase):
         counts = _make_counts_df(sequences, [0] * 15 + [1] * 15)
         detections = _make_detections_lookup_df(sequences)
 
-        curve = emergence_density_curve(
+        curve = first_appearance_density_curve(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
         )
@@ -346,7 +346,7 @@ class TestEmergenceDensityCurve(unittest.TestCase):
         counts = _make_counts_df(sequences, [0] * 20 + [1] * 20)
         detections = _make_detections_lookup_df(sequences)
 
-        curve = emergence_density_curve(
+        curve = first_appearance_density_curve(
             counts, detections, target_class='owl_juvenile',
             window_size=10, step_size=5,
         )
@@ -360,7 +360,7 @@ class TestEmergenceDensityCurve(unittest.TestCase):
         counts = _make_counts_df(sequences, [0] * 10)
         detections = _make_detections_lookup_df(sequences)
         with self.assertRaises(ValueError):
-            emergence_density_curve(counts, detections, target_class='nonexistent')
+            first_appearance_density_curve(counts, detections, target_class='nonexistent')
 
     def test_count_detections_keeps_zero_count_sequences(self):
         """Sequences with no confident detections are kept with counts of 0."""
@@ -382,7 +382,7 @@ class TestEmergenceDensityCurve(unittest.TestCase):
         assert sorted(counts['owl'].tolist()) == [0, 0, 1]
 
 
-    def test_emergence_curve_includes_last_window(self):
+    def test_first_appearance_curve_includes_last_window(self):
         """The final window must reach the last sequence."""
         counts = pd.DataFrame({'sequence': range(22), 'owl_juvenile': [0] * 22})
         detections = pd.DataFrame({
@@ -391,7 +391,7 @@ class TestEmergenceDensityCurve(unittest.TestCase):
             'datetime': pd.date_range('2026-05-01', periods=22, freq='h'),
             'filepath': [f'img{i}.jpg' for i in range(22)],
         })
-        curve = emergence_density_curve(counts, detections, 'owl_juvenile')
+        curve = first_appearance_density_curve(counts, detections, 'owl_juvenile')
         # 22 sequences with window 20 and step 5: windows start at 0 and at 2
         assert curve['window_start_sequence'].tolist() == [0, 2]
 

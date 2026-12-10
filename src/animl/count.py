@@ -162,7 +162,7 @@ def count_detections(detections: pd.DataFrame,
 
 
 # ==============================================================================
-# EMERGENCE DETECTION
+# FIRST APPEARANCE DETECTION
 # ==============================================================================
 
 def get_window_starts(n: int, window_size: int, step_size: int) -> list:
@@ -225,7 +225,7 @@ def build_sequence_table(counts: pd.DataFrame,
     return table.sort_values("sequence").reset_index(drop=True)
 
 
-def emergence_density_curve(counts: pd.DataFrame,
+def first_appearance_density_curve(counts: pd.DataFrame,
                             detections: pd.DataFrame,
                             target_class: str,
                             station_col: str = "station",
@@ -236,15 +236,15 @@ def emergence_density_curve(counts: pd.DataFrame,
                             file_col: str = "filepath") -> pd.DataFrame:
     """
     Compute the sliding-window density curve for each station, with no
-    threshold applied. detect_emergence() uses this function to get its
+    threshold applied. detect_first_appearance() uses this function to get its
     window densities. It is also useful by itself: plot density against
     time to see how the target class builds up, and to choose
-    window_size and density_threshold before running detect_emergence().
+    window_size and density_threshold before running detect_first_appearance().
 
-    How it differs from detect_emergence(): this returns every window (one
-    row per window). detect_emergence() applies a threshold to those
+    How it differs from detect_first_appearance(): this returns every window (one
+    row per window). detect_first_appearance() applies a threshold to those
     windows and returns one row per station saying if and when
-    emergence happened.
+    first appearance happened.
 
     Args:
         counts (pd.DataFrame): output of count_detections()
@@ -307,7 +307,7 @@ def emergence_density_curve(counts: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
-def detect_emergence(counts: pd.DataFrame,
+def detect_first_appearance(counts: pd.DataFrame,
                      detections: pd.DataFrame,
                      target_class: str,
                      station_col: str = "station",
@@ -319,12 +319,12 @@ def detect_emergence(counts: pd.DataFrame,
                      timestamp_col: str = "datetime",
                      file_col: str = "filepath") -> pd.DataFrame:
     """
-    Detect the first sustained emergence of a target class across image
+    Detect the first sustained appearance of a target class across image
     sequences, using a sliding window to distinguish real, sustained
     presence from isolated false-positive detections.
 
-    Gets the density of every window from emergence_density_curve(), then
-    declares emergence at the first window where density reaches
+    Gets the density of every window from first_appearance_density_curve(), then
+    declares first appearance at the first window where density reaches
     `density_threshold` and stays there for `sustained_windows`
     consecutive windows. Detection is done separately for each station,
     since different cameras or burrows have independent timelines.
@@ -356,11 +356,11 @@ def detect_emergence(counts: pd.DataFrame,
 
     Returns:
         pd.DataFrame: one row per station with columns
-            station, emerged (bool), emergence_sequence, emergence_datetime,
-            emergence_filename, emergence_filepath, window_density, notes
+            station, appeared (bool), first_appearance_sequence, first_appearance_datetime,
+            first_appearance_filename, first_appearance_filepath, window_density, notes
     """
     # density of every window at every station (the threshold comes later)
-    curve = emergence_density_curve(
+    curve = first_appearance_density_curve(
         counts, detections, target_class, station_col=station_col,
         window_size=window_size, step_size=step_size,
         density_metric=density_metric, timestamp_col=timestamp_col,
@@ -375,24 +375,24 @@ def detect_emergence(counts: pd.DataFrame,
         densities = windows["density"].tolist()
 
         # look for the first run of `sustained_windows` windows above the threshold
-        emergence_pos = None
+        first_appearance_pos = None
         for i in range(len(densities) - sustained_windows + 1):
             run = densities[i:i + sustained_windows]
             if all(d >= density_threshold for d in run):
-                emergence_pos = i
+                first_appearance_pos = i
                 break
 
-        if emergence_pos is not None:
-            # emergence starts at the first window of that run
-            first = windows.iloc[emergence_pos]
+        if first_appearance_pos is not None:
+            # first appearance starts at the first window of that run
+            first = windows.iloc[first_appearance_pos]
             filepath = first["window_start_filepath"]
             results.append({
                 "station": station,
-                "emerged": True,
-                "emergence_sequence": first["window_start_sequence"],
-                "emergence_datetime": first["window_start_datetime"],
-                "emergence_filename": os.path.basename(str(filepath)),
-                "emergence_filepath": filepath,
+                "appeared": True,
+                "first_appearance_sequence": first["window_start_sequence"],
+                "first_appearance_datetime": first["window_start_datetime"],
+                "first_appearance_filename": os.path.basename(str(filepath)),
+                "first_appearance_filepath": filepath,
                 "window_density": round(first["density"], 3),
                 "notes": (
                     f"First window of {window_size} sequences starting at "
@@ -402,18 +402,18 @@ def detect_emergence(counts: pd.DataFrame,
                 ),
             })
         else:
-            # no emergence: report the highest density we saw
+            # no first appearance: report the highest density we saw
             max_density = max(densities, default=0)
             results.append({
                 "station": station,
-                "emerged": False,
-                "emergence_sequence": None,
-                "emergence_datetime": None,
-                "emergence_filename": None,
-                "emergence_filepath": None,
+                "appeared": False,
+                "first_appearance_sequence": None,
+                "first_appearance_datetime": None,
+                "first_appearance_filename": None,
+                "first_appearance_filepath": None,
                 "window_density": round(max_density, 3),
                 "notes": (
-                    f"No sustained emergence found. Max window density "
+                    f"No sustained first appearance found. Max window density "
                     f"observed was {round(max_density, 3)}, below threshold "
                     f"of {density_threshold}."
                 ),
