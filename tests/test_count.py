@@ -155,7 +155,10 @@ class TestCountDetections(unittest.TestCase):
                                   station_col='station',
                                   confidence_threshold=0.5,
                                   maxdiff=60)
-        self.assertTrue(result.empty)
+        # the sequence is kept, but every species count is 0
+        self.assertFalse(result.empty)
+        count_cols = [c for c in result.columns if c != 'sequence']
+        self.assertTrue((result[count_cols] == 0).all().all())
 
     def test_max_n_limits_images(self):
         """max_n should limit the number of images counted per sequence."""
@@ -359,6 +362,38 @@ class TestEmergenceDensityCurve(unittest.TestCase):
         with self.assertRaises(ValueError):
             emergence_density_curve(counts, detections, target_class='nonexistent')
 
+    def test_count_detections_keeps_zero_count_sequences(self):
+        """Sequences with no confident detections are kept with counts of 0."""
+        detections = pd.DataFrame({
+            'filepath': ['a1.jpg', 'a2.jpg', 'b1.jpg', 'c1.jpg'],
+            'station': 'S1',
+            'datetime': pd.to_datetime(['2026-05-01 10:00:00', '2026-05-01 10:00:20',
+                                        '2026-05-01 12:00:00', '2026-05-01 15:00:00']),
+            'category_label': ['owl', 'owl', 'empty', 'owl'],
+            'conf': [0.9, 0.8, 0.9, 0.2],
+            'bbox_x': [0.1, 0.5, float('nan'), 0.1],
+            'bbox_y': [0.1, 0.5, float('nan'), 0.1],
+            'bbox_w': [0.2, 0.2, float('nan'), 0.2],
+            'bbox_h': [0.2, 0.2, float('nan'), 0.2],
+        })
+        counts = count_detections(detections, station_col='station')
+        # 3 sequences: one with an owl, one empty image, one low-confidence owl
+        assert len(counts) == 3
+        assert sorted(counts['owl'].tolist()) == [0, 0, 1]
+
+
+    def test_emergence_curve_includes_last_window(self):
+        """The final window must reach the last sequence."""
+        counts = pd.DataFrame({'sequence': range(22), 'owl_juvenile': [0] * 22})
+        detections = pd.DataFrame({
+            'sequence': range(22),
+            'station': 'S1',
+            'datetime': pd.date_range('2026-05-01', periods=22, freq='h'),
+            'filepath': [f'img{i}.jpg' for i in range(22)],
+        })
+        curve = emergence_density_curve(counts, detections, 'owl_juvenile')
+        # 22 sequences with window 20 and step 5: windows start at 0 and at 2
+        assert curve['window_start_sequence'].tolist() == [0, 2]
 
 if __name__ == '__main__':
     unittest.main()
