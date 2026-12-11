@@ -8,9 +8,17 @@ jobs:
   test-cpu:
     runs-on: ${{ matrix.os }}
     strategy:
+      # let every job finish, so one failure doesn't hide problems on other platforms
+      fail-fast: false
+      # both Python versions on Linux; one on Windows and macOS, which catch OS-specific problems
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
         python-version: ['3.12', '3.13']
+        include:
+          - os: windows-latest
+            python-version: '3.13'
+          - os: macos-latest
+            python-version: '3.13'
     
     steps:
     - uses: actions/checkout@v4.2.2
