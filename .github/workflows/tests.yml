@@ -96,6 +96,8 @@ jobs:
         fail_ci_if_error: false
 
   test-gpu:
+    # skipped unless the repo variable RUN_GPU_TESTS is 'true' (needs a self-hosted GPU runner)
+    if: vars.RUN_GPU_TESTS == 'true'
     runs-on: [self-hosted, gpu]  # Your custom GPU runner label
     strategy:
       matrix:
