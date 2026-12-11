@@ -68,8 +68,9 @@ def load_detector(model_path: str,
     elif model_type in YOLOV5_TYPES:
         # check to make sure GPU is available if chosen
         device = get_torch_device(user_set=device)
-        # load checkpoint
-        checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+        # load checkpoint on cpu: it can hold float64 tensors, which MPS does not support.
+        # the model is cast to float32 and moved to device below
+        checkpoint = torch.load(model_path, map_location='cpu', weights_only=False)
         # Compatibility fix that allows older YOLOv5 models with
         # newer versions of YOLOv5/PT
         if hasattr(checkpoint['model'], 'modules'):

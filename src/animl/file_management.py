@@ -95,15 +95,17 @@ def build_file_manifest(image_dir: str,
             for i, row in files.iterrows():
                 if row["extension"] in IMAGE_EXTENSIONS:
                     try:
-                        img = PIL.Image.open(row['filepath'])
-                        files.loc[i, "width"] = img.size[0]
-                        files.loc[i, "height"] = img.size[1]
-                        files.loc[i, "createdate"] = img.getexif().get(0x0132)
+                        # close the file right away, an open handle blocks deleting or moving it on Windows
+                        with PIL.Image.open(row['filepath']) as img:
+                            files.loc[i, "width"] = img.size[0]
+                            files.loc[i, "height"] = img.size[1]
+                            files.loc[i, "createdate"] = img.getexif().get(0x0132)
                     except PIL.UnidentifiedImageError:
                         print(f"Error processing image file {row['filepath']}")
                         invalid.append(i)
 
                 elif row["extension"] in VIDEO_EXTENSIONS:
+                    vid = None
                     try:
                         vid = cv2.VideoCapture(row['filepath'])
                         # check if video opened successfully
@@ -116,6 +118,10 @@ def build_file_manifest(image_dir: str,
                     except Exception as e:
                         print(f"Error processing file {row['filepath']}: {e}")
                         invalid.append(i)
+                    finally:
+                        # release the file, an open handle blocks deleting or moving it on Windows
+                        if vid is not None:
+                            vid.release()
                     # for videos try to get createdate from exiftool, but use filemodifydate as backup
                     files.loc[i, "createdate"] = None
                     if not exiftool_failed:
