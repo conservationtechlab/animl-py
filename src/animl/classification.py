@@ -15,7 +15,7 @@ import torch
 import onnxruntime
 
 from animl import generator, file_management
-from animl.model_architecture import BioCLIP, EfficientNet, ConvNeXtBase
+from animl.model_architecture import BioCLIP, EfficientNet, ConvNeXtBase, DinoV3Head
 from animl.utils.general import (get_torch_device, get_onnx_device, get_model_framework,
                                  _softmax, _tensor_to_onnx, NUM_THREADS)
 
@@ -120,7 +120,19 @@ def load_classifier(model_path: str,
         elif model_path.suffix == '.pth':
             # check to make sure GPU is available if chosen
             device = get_torch_device(user_set=device, quiet=quiet)
-            model = torch.load(model_path, map_location=device)
+            if architecture == "dinov3_vitb16":
+                # state dict in timm format, with labels
+                checkpoint = torch.load(model_path, map_location=device, weights_only=True)
+                labels = list(checkpoint['labels'])
+                class_list = pd.DataFrame({'class': labels})
+
+                model = DinoV3Head(len(labels))
+                if 'backbone.storage_tokens' in checkpoint['model_state_dict']:
+                    raise ValueError(f"{model_path} uses the original DINOv3 format. Convert it to timm format first with "
+                                     "animl.model_architecture.DinoV3Head.convert_checkpoint(in_path, out_path)")
+                model.load_state_dict(checkpoint['model_state_dict'], strict=True)
+            else:
+                model = torch.load(model_path, map_location=device)
             model.to(device)
             model.eval()
             model.architecture = architecture

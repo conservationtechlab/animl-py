@@ -21,7 +21,13 @@ from animl import file_management
 from animl.model_architecture import MEGADETECTORv5_SIZE, MD_LABELS, MD_MODELS
 from animl.generator import manifest_dataloader, image_to_tensor
 from animl.utils.general import (_normalize_bbox, _xyxy_to_xywh, _scale_letterbox,
-                                 _non_max_suppression, get_torch_device, get_onnx_device)
+                                 _non_max_suppression, get_torch_device, get_onnx_device,
+                                 get_model_framework)
+
+# model types whose raw output uses the YOLOv5 layout [batch, anchors, 5 + n_classes]
+YOLOV5_TYPES = {"mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}
+# model types whose raw output uses the YOLOv8+ layout [batch, 4 + n_classes, anchors]
+YOLO_TYPES = {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}
 
 
 def load_detector(model_path: str,
@@ -36,6 +42,9 @@ def load_detector(model_path: str,
                                                 "mdv1000-redwood", "mdv1000-spruce", "yolov5", "yolo", "onnx"]
                         for yolo models v6+, use "yolo", for v5, use "yolov5".
                         for mdv1000 models, specify the version (cedar, larch, sorrel, redwood, spruce)
+                        .onnx files are run with ONNX Runtime; give the model's type (e.g. "mdv5",
+                        "mdv1000-sorrel") so its raw output gets the right non-max suppression, or
+                        "onnx" if the output is already [batch, n, 6] detections
         device (str): specify to run on cpu or gpu
 
     Returns:
@@ -46,12 +55,22 @@ def load_detector(model_path: str,
 
     model_type = model_type.lower()
 
+    # ONNX model
+    if model_type == "onnx" or Path(model_path).suffix.lower() == ".onnx":
+        import onnxruntime as ort
+        # check to make sure GPU is available if chosen
+        providers = get_onnx_device(user_set=device)
+        model = ort.InferenceSession(model_path, providers=providers)
+        model.model_type = model_type
+        model.framework = "onnx"
+        return model
     # YOLOv5/MDv5
-    if model_type in {"mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}:
+    elif model_type in YOLOV5_TYPES:
         # check to make sure GPU is available if chosen
         device = get_torch_device(user_set=device)
-        # load checkpoint
-        checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+        # load checkpoint on cpu: it can hold float64 tensors, which MPS does not support.
+        # the model is cast to float32 and moved to device below
+        checkpoint = torch.load(model_path, map_location='cpu', weights_only=False)
         # Compatibility fix that allows older YOLOv5 models with
         # newer versions of YOLOv5/PT
         if hasattr(checkpoint['model'], 'modules'):
@@ -64,20 +83,12 @@ def load_detector(model_path: str,
         model.to(device)
         return model
     # YOLOv6+
-    elif model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
+    elif model_type in YOLO_TYPES:
         # check to make sure GPU is available if chosen
         device = get_torch_device(user_set=device)
         model = YOLO(model_path, task='detect')
         model.model_type = model_type
         model.to(device)
-        return model
-    # ONNX model
-    elif model_type in {"onnx"}:
-        import onnxruntime as ort
-        # check to make sure GPU is available if chosen
-        providers = get_onnx_device(user_set=device)
-        model = ort.InferenceSession(model_path, providers=providers)
-        model.model_type = model_type
         return model
     else:
         print(f"Please chose a supported model. Version {model_type} is not supported.")
@@ -141,16 +152,8 @@ def detect(detector,
         if batch_from_dataloader is None:
             print(f"Error loading image {image_file_names}. Skipping.")
             return []
-        # yolov5
-        if detector.model_type in {"yolov5", "mdv5", "mdv1000-redwood", "mdv1000-spruce"}:
-            # check to make sure GPU is available if chosen
-            device = get_torch_device(user_set=device)
-            # letterboxing should be true
-            prediction = detector(batch_from_dataloader[0].to(device))
-            pred: list = prediction[0]
-            pred = _non_max_suppression(prediction=pred, conf_thres=confidence_threshold)
         # onnx
-        elif detector.model_type == "onnx":
+        if get_model_framework(detector) == "onnx":
             input_name = detector.get_inputs()[0].name
             providers = get_onnx_device(user_set=device)
             if 'CUDAExecutionProvider' in providers:
@@ -158,12 +161,22 @@ def detect(detector,
             # default to cpu
             else:
                 pred = detector.run(None, {input_name: batch_from_dataloader[0].cpu().numpy()})[0]
+        # yolov5
+        elif detector.model_type in YOLOV5_TYPES:
+            # check to make sure GPU is available if chosen
+            device = get_torch_device(user_set=device)
+            # letterboxing should be true
+            prediction = detector(batch_from_dataloader[0].to(device))
+            pred: list = prediction[0]
+            pred = _non_max_suppression(prediction=pred, conf_thres=confidence_threshold)
         # standard yolo model (v6+)
         else:
             pred = detector.predict(source=batch_from_dataloader[0].to(device),
                                     conf=confidence_threshold, verbose=False)
         # convert predictions to expected output format and append to results
-        results = _convert_detections(pred, batch_from_dataloader, letterbox, detector.model_type, category_map)
+        results = _convert_detections(pred, batch_from_dataloader, letterbox, detector.model_type, category_map,
+                                      framework=get_model_framework(detector),
+                                      confidence_threshold=confidence_threshold)
         return results
 
     # list of image filepaths
@@ -211,7 +224,7 @@ def detect(detector,
         results = []
         image_file_names = set(image_file_names)
 
-    if detector.model_type == "onnx":
+    if get_model_framework(detector) == "onnx":
         device = get_onnx_device(user_set=device, quiet=True)
     else:
         device = get_torch_device(user_set=device, quiet=True)
@@ -242,25 +255,26 @@ def detect(detector,
         count += 1
 
         # Run inference on the current batch of image_tensors
-        if detector.model_type in {"yolov5", "mdv5", "mdv1000-redwood", "mdv1000-spruce"}:
-            # letterboxing should be true
-            prediction = detector(successes[0].to(device))
-            pred: list = prediction[0]
-            pred = _non_max_suppression(prediction=pred, conf_thres=confidence_threshold)
         # 'onnx'
-        elif detector.model_type == "onnx":
-            # TODO add conf threshold for onnx
+        if get_model_framework(detector) == "onnx":
             input_name = detector.get_inputs()[0].name
             if device == "cpu":
                 pred = detector.run(None, {input_name: successes[0].cpu().numpy()})[0]
             else:
                 pred = detector.run(None, {input_name: successes[0].numpy()})[0]
+        elif detector.model_type in YOLOV5_TYPES:
+            # letterboxing should be true
+            prediction = detector(successes[0].to(device))
+            pred: list = prediction[0]
+            pred = _non_max_suppression(prediction=pred, conf_thres=confidence_threshold)
         # standard yolo model (v6+)
         else:
             pred = detector.predict(source=successes[0].to(device), conf=confidence_threshold, verbose=False)
 
         # convert predictions to expected output format and append to results
-        results.extend(_convert_detections(pred, successes, letterbox, detector.model_type, category_map))
+        results.extend(_convert_detections(pred, successes, letterbox, detector.model_type, category_map,
+                                           framework=get_model_framework(detector),
+                                           confidence_threshold=confidence_threshold))
 
         # Write a checkpoint if necessary
         if checkpoint_frequency != -1 and count % checkpoint_frequency == 0:
@@ -281,10 +295,13 @@ def _convert_detections(predictions: list,
                         batch_from_dataloader: list,
                         letterbox: bool,
                         model_type: str,
-                        category_map: dict = MD_LABELS,) -> pd.DataFrame:
+                        category_map: dict = MD_LABELS,
+                        framework: str = "pytorch",
+                        confidence_threshold: float = 0.1) -> pd.DataFrame:
     # Converts output into nested list with categories, conf, and bboxes in expected format for parsing function.
     # Supports YOLOv5/MDv5, YOLOv6+, and ONNX models with either relative or absolute bounding box outputs.
     # If letterbox=True, rescales bboxes back to original image size.
+    # ONNX exports of YOLO/MegaDetector models give raw output, so non-max suppression is run here.
 
     # unpack batch dataloader output
     image_tensors = batch_from_dataloader[0]
@@ -307,19 +324,55 @@ def _convert_detections(predictions: list,
               "This may lead to incorrect category labels if using a custom model.")
         category_map = MD_LABELS
 
+    # ONNX exports: run non-max suppression on the raw output, giving [n, 6] absolute xyxy per image
+    if framework == "onnx" and model_type in YOLOV5_TYPES:
+        # raw output is [batch, anchors, 5 + n_classes]
+        if predictions.shape[1] <= predictions.shape[2]:
+            raise ValueError(f"{model_type} ONNX output has shape {predictions.shape}, expected "
+                             "[batch, anchors, 5 + n_classes]. Check the detector model type.")
+        predictions = _non_max_suppression(torch.from_numpy(predictions), conf_thres=confidence_threshold,
+                                           iou_thres=0.45)
+    elif framework == "onnx" and model_type in YOLO_TYPES:
+        # raw output is [batch, 4 + n_classes, anchors]; an export with NMS built in gives
+        # [batch, 300, 6] and only fills the first image of a batch
+        if predictions.shape[1] >= predictions.shape[2]:
+            raise ValueError(f"{model_type} ONNX output has shape {predictions.shape}, which looks like a file "
+                             "exported with NMS built in. That export only returns detections for the first "
+                             "image of each batch. Re-export the model with nms=False.")
+        # reshape to the v5 layout [batch, anchors, 5 + n_classes] with an objectness of 1,
+        # so the class score (objectness * class) is the model's class score.
+        # IoU 0.7 is the value Ultralytics and MegaDetector v1000 use
+        predictions = predictions.transpose(0, 2, 1)
+        objectness = np.ones(predictions.shape[:2] + (1,), predictions.dtype)
+        predictions = np.concatenate([predictions[..., :4], objectness, predictions[..., 4:]], axis=2)
+        predictions = _non_max_suppression(torch.from_numpy(predictions), conf_thres=confidence_threshold,
+                                           iou_thres=0.7)
+    # model type "onnx" is already [batch, n, 6] detections, filtered by confidence below
+
     results = []
     for i, pred in enumerate(predictions):
         # extract boxes and conf
         # YOLOv5/MDv5
-        if model_type in {"onnx", "mdv5", "yolov5", "mdv1000-redwood", "mdv1000-spruce"}:
+        if framework == "onnx" or model_type in YOLOV5_TYPES | {"onnx"}:
             if isinstance(pred, torch.Tensor):
                 pred = pred.cpu().numpy()
             boxes = pred[:, :4]  # Bounding box coordinates
             conf = pred[:, 4]  # Confidence scores
             category = pred[:, 5]  # Class labels as integers
+
+            # Filter ONNX detections based on the confidence threshold.
+            if model_type == "onnx":
+                keep = conf >= float(confidence_threshold)
+
+                # Apply the same mask to keep boxes, scores, and categories aligned.
+                boxes = boxes[keep]
+                conf = conf[keep]
+                category = category[keep]
+
+
             max_detection_conf = float(round(conf.max(), 4)) if len(conf) > 0 else None
         # YOLOv6+
-        elif model_type in {"yolo", "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:
+        elif model_type in YOLO_TYPES:
             boxes = pred.boxes.xyxyn.cpu().numpy()  # Bounding box coordinates
             conf = pred.boxes.conf.cpu().numpy()  # Confidence scores
             category = pred.boxes.cls.cpu().numpy()  # Class labels as integers
@@ -344,11 +397,11 @@ def _convert_detections(predictions: list,
             detections = []
             for j in range(len(conf)):
                 # YOLOv5/MDv5
-                if model_type in {'onnx', 'mdv5', 'yolov5', "mdv1000-redwood", "mdv1000-spruce"}:  # xyxy absolute
+                if framework == "onnx" or model_type in YOLOV5_TYPES | {"onnx"}:  # xyxy absolute
                     bbox = _normalize_bbox(boxes[j], image_tensors[i].shape[1:])
                     bbox = _xyxy_to_xywh(bbox)
                 # YOLOv6+
-                elif model_type in {'yolo', "mdv6", "mdv1000-cedar", "mdv1000-larch", "mdv1000-sorrel"}:  # xyxy relative
+                elif model_type in YOLO_TYPES:  # xyxy relative
                     bbox = _xyxy_to_xywh(boxes[j])
                 else:
                     print(f"Please chose a supported model. Version {model_type} is not supported.")
@@ -582,7 +635,9 @@ if __name__ == '__main__':
         category_map = MD_LABELS
 
     mdresults, failed_files = detect(detector, manifest, args.resize_width, args.resize_height,
-                                     category_map, args.letterbox, confidence_threshold=args.confidence_threshold,
+                                     letterbox=args.letterbox,category_map=category_map,
+                                     confidence_threshold=float(args.confidence_threshold),
                                      file_col=args.file_col, batch_size=args.batch_size,
-                                     num_workers=args.num_workers, device=args.device)
+                                     num_workers=args.num_workers,device=args.device)
+
     results = parse_detections(mdresults, manifest=manifest, out_file=args.output_path)

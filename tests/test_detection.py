@@ -27,6 +27,30 @@ from animl.model_architecture import MD_LABELS, MEGADETECTORv5_SIZE
 
 
 # ---------------------------------------------------------------------------
+# Device detection helpers
+# ---------------------------------------------------------------------------
+
+def has_cuda():
+    """Check if CUDA is available."""
+    return torch.cuda.is_available()
+
+
+def has_mps():
+    """Check if MPS (Metal Performance Shaders) is available."""
+    return torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False
+
+
+def get_available_devices():
+    """Return list of available device strings for testing."""
+    devices = ['cpu']
+    if has_cuda():
+        devices.append('cuda')
+    if has_mps():
+        devices.append('mps')
+    return devices
+
+
+# ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
@@ -54,8 +78,22 @@ def _make_detection_result(filepath='a.jpg', frame=0, max_conf=0.9, detections=N
 # ---------------------------------------------------------------------------
 # load_detector
 # ---------------------------------------------------------------------------
-
 class TestLoadDetector(unittest.TestCase):
+
+    def _assert_loads_on(self, mock_torch_load, device):
+        """
+        The checkpoint is always loaded on cpu (it can hold float64 tensors, which MPS
+        does not support), then the float32 model is moved to the requested device.
+        """
+        checkpoint = MagicMock()
+        mock_torch_load.return_value = checkpoint
+        with tempfile.NamedTemporaryFile(suffix='.pt') as f:
+            load_detector(f.name, 'MDV5', device=device)
+        mock_torch_load.assert_called_once()
+        self.assertEqual(str(mock_torch_load.call_args[1].get('map_location')), 'cpu')
+        model = checkpoint.__getitem__.return_value.float.return_value.fuse.return_value.eval.return_value
+        model.to.assert_called_once()
+        self.assertEqual(str(model.to.call_args[0][0]), device)
 
     def test_nonexistent_file_raises(self):
         with self.assertRaises(FileNotFoundError):
@@ -65,6 +103,23 @@ class TestLoadDetector(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix='.pt') as f:
             result = load_detector(f.name, 'UNSUPPORTED')
             self.assertIsNone(result)
+
+    @patch('animl.detection.torch.load')
+    def test_loads_on_cpu(self, mock_torch_load):
+        """Test that load_detector loads the checkpoint on cpu and moves the model to cpu."""
+        self._assert_loads_on(mock_torch_load, 'cpu')
+
+    @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
+    @patch('animl.detection.torch.load')
+    def test_loads_on_cuda(self, mock_torch_load):
+        """Test that load_detector loads the checkpoint on cpu and moves the model to CUDA."""
+        self._assert_loads_on(mock_torch_load, 'cuda')
+
+    @unittest.skipUnless(has_mps(), "MPS not available on this runner")
+    @patch('animl.detection.torch.load')
+    def test_loads_on_mps(self, mock_torch_load):
+        """Test that load_detector loads the checkpoint on cpu and moves the model to MPS."""
+        self._assert_loads_on(mock_torch_load, 'mps')
 
 
 class TestDetectMDv5(unittest.TestCase):
@@ -95,13 +150,14 @@ class TestDetectMDv5(unittest.TestCase):
         if not images:
             raise unittest.SkipTest(f"No example images found under {examples_dir}")
         cls.image_path = str(images[0])
-        cls.detector = load_detector(str(cls.model_path), 'mdv5', device='cpu')
 
-    def test_loads_real_checkpoint(self):
-        self.assertIsNotNone(self.detector)
+    def test_loads_real_checkpoint_cpu(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='cpu')
+        self.assertIsNotNone(detector)
 
-    def test_detect_single_image_returns_list_of_dicts(self):
-        results = detect(self.detector, self.image_path,
+    def test_detect_single_image_returns_list_of_dicts_cpu(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='cpu')
+        results = detect(detector, self.image_path,
                          resize_width=MEGADETECTORv5_SIZE, resize_height=MEGADETECTORv5_SIZE,
                          device='cpu')
         self.assertIsInstance(results, list)
@@ -115,6 +171,40 @@ class TestDetectMDv5(unittest.TestCase):
             self.assertIn(det['category_label'], MD_LABELS.values())
             for key in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h', 'conf'):
                 self.assertIn(key, det)
+
+    @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
+    def test_loads_real_checkpoint_cuda(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='cuda')
+        self.assertIsNotNone(detector)
+
+    @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
+    def test_detect_single_image_returns_list_of_dicts_cuda(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='cuda')
+        results = detect(detector, self.image_path,
+                         resize_width=MEGADETECTORv5_SIZE, resize_height=MEGADETECTORv5_SIZE,
+                         device='cuda')
+        self.assertIsInstance(results, list)
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertIn('filepath', result)
+        self.assertIn('detections', result)
+
+    @unittest.skipUnless(has_mps(), "MPS not available on this runner")
+    def test_loads_real_checkpoint_mps(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='mps')
+        self.assertIsNotNone(detector)
+
+    @unittest.skipUnless(has_mps(), "MPS not available on this runner")
+    def test_detect_single_image_returns_list_of_dicts_mps(self):
+        detector = load_detector(str(self.model_path), 'mdv5', device='mps')
+        results = detect(detector, self.image_path,
+                         resize_width=MEGADETECTORv5_SIZE, resize_height=MEGADETECTORv5_SIZE,
+                         device='mps')
+        self.assertIsInstance(results, list)
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertIn('filepath', result)
+        self.assertIn('detections', result)
 
 
 class TestResumeFromCheckpoint(unittest.TestCase):
@@ -552,12 +642,14 @@ class TestDetectCategoryMap(unittest.TestCase):
         # Build a minimal fake detector (onnx path is simplest to mock)
         detector = MagicMock()
         detector.model_type = 'onnx'
+        detector.framework = 'onnx'
         detector.get_inputs.return_value = [MagicMock(name='input')]
-        detector.run.return_value = [self._make_fake_pred()]
+        # ONNX sessions return [batch, n, 6]
+        detector.run.return_value = [self._make_fake_pred()[None]]
 
         with patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
             detect(detector, 'fake.jpg', resize_width=640, resize_height=640,
-                   letterbox=False, category_map=custom_map)
+                   letterbox=False, category_map=custom_map, device='cpu')
 
         mock_convert.assert_called_once()
         _, call_kwargs = mock_convert.call_args
@@ -587,14 +679,107 @@ class TestDetectCategoryMap(unittest.TestCase):
 
         detector = MagicMock()
         detector.model_type = 'onnx'
+        detector.framework = 'onnx'
         detector.get_inputs.return_value = [MagicMock(name='input')]
-        detector.run.return_value = [self._make_fake_pred()]
+        # ONNX sessions return [batch, n, 6]
+        detector.run.return_value = [self._make_fake_pred()[None]]
 
         with patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
             results = detect(detector, 'fake.jpg', resize_width=640, resize_height=640,
-                             letterbox=False, category_map=custom_map)
+                             letterbox=False, category_map=custom_map, device='cpu')
 
         self.assertEqual(results[0]['detections'][0]['category_label'], expected_label)
+
+
+# ---------------------------------------------------------------------------
+# ONNX post-processing (raw MegaDetector / YOLO exports)
+# ---------------------------------------------------------------------------
+
+def _raw_v1000(boxes_per_image, n_anchors=50, n_classes=3):
+    """Build raw YOLOv8-style output [batch, 4 + n_classes, anchors].
+    boxes_per_image: list (one per image) of (cx, cy, w, h, class, score) tuples."""
+    raw = np.zeros((len(boxes_per_image), 4 + n_classes, n_anchors), dtype=np.float32)
+    for b, boxes in enumerate(boxes_per_image):
+        for a, (cx, cy, w, h, cls, score) in enumerate(boxes):
+            raw[b, :4, a] = (cx, cy, w, h)
+            raw[b, 4 + cls, a] = score
+    return raw
+
+
+class TestConvertRawOnnxDetections(unittest.TestCase):
+    """_convert_detections runs NMS on raw output from ONNX exports."""
+
+    def _batch(self, n=1):
+        sizes = np.array([[640, 640]] * n)
+        return [_make_image_tensor(batch=n), [f'{i}.jpg' for i in range(n)], [0] * n, sizes]
+
+    def _convert(self, raw, model_type, confidence_threshold=0.1):
+        return _convert_detections(raw, self._batch(len(raw)), letterbox=False, model_type=model_type,
+                                   framework='onnx', confidence_threshold=confidence_threshold)
+
+    def test_v1000_every_image_in_batch_gets_detections(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)],
+                          [(320, 320, 64, 64, 1, 0.8)]])
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 1)
+        det = result[1]['detections'][0]
+        self.assertEqual(det['category'], 2)  # MD categories are shifted by 1
+        self.assertEqual(det['category_label'], 'human')
+        self.assertAlmostEqual(det['conf'], 0.8, places=4)
+        self.assertAlmostEqual(det['bbox_x'], 0.45, places=4)
+        self.assertAlmostEqual(det['bbox_w'], 0.1, places=4)
+
+    def test_v1000_confidence_threshold_applied(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9), (400, 400, 40, 40, 0, 0.05)]])
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 1)
+
+    def test_v1000_nms_uses_iou_0_7(self):
+        # two same-class boxes at IoU 0.6 are both kept; an identical box is suppressed
+        raw = _raw_v1000([[(100, 100, 100, 100, 0, 0.9),
+                           (125, 100, 100, 100, 0, 0.8),   # IoU 0.6 with the first
+                           (100, 100, 100, 100, 0, 0.7)]])  # IoU 1.0 with the first
+        result = self._convert(raw, 'mdv1000-sorrel')
+        self.assertEqual(len(result[0]['detections']), 2)
+
+    def test_v1000_nms_built_in_export_raises(self):
+        raw = np.zeros((2, 300, 6), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            self._convert(raw, 'mdv1000-sorrel')
+
+    def test_v5_raw_output(self):
+        raw = np.zeros((1, 20, 8), dtype=np.float32)  # [batch, anchors, 5 + 3 classes]
+        raw[0, 0, :4] = (100, 100, 40, 40)
+        raw[0, 0, 4] = 0.9   # objectness
+        raw[0, 0, 6] = 1.0   # class 1
+        result = self._convert(raw, 'mdv5')
+        self.assertEqual(len(result[0]['detections']), 1)
+        self.assertEqual(result[0]['detections'][0]['category'], 2)
+
+    def test_v5_type_on_v1000_output_raises(self):
+        raw = _raw_v1000([[(100, 100, 40, 40, 0, 0.9)]])
+        with self.assertRaises(ValueError):
+            self._convert(raw, 'mdv5')
+
+    def test_generic_onnx_filters_by_confidence(self):
+        raw = np.zeros((1, 300, 6), dtype=np.float32)  # padded post-NMS output
+        raw[0, 0] = (0, 0, 50, 50, 0.9, 0)
+        result = self._convert(raw, 'onnx')
+        self.assertEqual(len(result[0]['detections']), 1)
+
+
+class TestLoadOnnxDetector(unittest.TestCase):
+
+    def test_known_type_with_onnx_file_uses_onnxruntime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'md_v1000.0.0-sorrel.onnx'
+            path.touch()
+            with patch('onnxruntime.InferenceSession') as session, \
+                 patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
+                model = load_detector(str(path), 'mdv1000-sorrel')
+        session.assert_called_once()
+        self.assertEqual(model.model_type, 'mdv1000-sorrel')
+        self.assertEqual(model.framework, 'onnx')
 
 
 if __name__ == '__main__':
