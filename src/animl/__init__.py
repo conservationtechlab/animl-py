@@ -65,7 +65,7 @@ from animl.utils import (DetectionLocation, IndexedDetection, MD_COLORS,
                          init_seed, plot_all_bounding_boxes, plot_box,
                          remove_false_positives, repeat_detections,
                          set_detection_options, show_image, test_utils,
-                         visualization,)
+                         visualization, initialize_detection_options,)
 from animl.video_processing import (extract_frames, get_frame_as_image,)
 
 __all__ = ['BIOCLIP_CLASSIFIER_SIZE', 'BioCLIP', 'Bottleneck', 'C3',
@@ -92,7 +92,7 @@ __all__ = ['BIOCLIP_CLASSIFIER_SIZE', 'BioCLIP', 'Bottleneck', 'C3',
            'file_management', 'find_repeat_detections', 'from_config', 'from_paths', 'general',
            'generator', 'get_animals', 'get_empty', 'get_frame_as_image',
            'get_iou', 'get_onnx_device', 'get_torch_device', 'get_version',
-           'image_to_tensor', 'init_seed', 'list_models', 'load_class_list',
+           'image_to_tensor', 'init_seed', 'initialize_detection_options', 'list_models', 'load_class_list',
            'load_classifier', 'load_classifier_checkpoint', 'load_data', 'load_failed_rows',
            'load_detector', 'load_json', 'load_miew', 'load_yaml',
            'manifest_dataloader', 'model_architecture', 'models',
