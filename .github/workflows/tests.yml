@@ -95,21 +95,74 @@ jobs:
         name: codecov-umbrella-${{ matrix.os }}
         fail_ci_if_error: false
 
-  test-gpu:
-    # skipped unless the repo variable RUN_GPU_TESTS is 'true' (needs a self-hosted GPU runner)
-    if: vars.RUN_GPU_TESTS == 'true'
-    runs-on: [self-hosted, gpu]  # Your custom GPU runner label
-    strategy:
-      matrix:
-        python-version: ['3.12', '3.13']
-    
+  # GPU tests run on a temporary OpenStack instance:
+  # start-gpu-runner creates it and registers it as a single-use runner,
+  # test-gpu runs on it, and stop-gpu-runner deletes it.
+  # Skipped unless the repo variable RUN_GPU_TESTS is 'true', and for PRs from forks
+  # (they get no secrets, and must not start instances).
+  # Secrets: OS_AUTH_URL, OS_APP_CRED_ID, OS_APP_CRED_SECRET (an OpenStack application
+  #   credential), RUNNER_ADMIN_TOKEN (GitHub token with Administration read & write on this repo)
+  # Variables: OS_GPU_IMAGE (Ubuntu 22.04/24.04 with the NVIDIA driver), OS_GPU_FLAVOR,
+  #   OS_NETWORK (needs outbound internet), OS_REGION_NAME (optional)
+  start-gpu-runner:
+    if: vars.RUN_GPU_TESTS == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    env:
+      OS_AUTH_TYPE: v3applicationcredential
+      OS_IDENTITY_API_VERSION: '3'
+      OS_AUTH_URL: ${{ secrets.OS_AUTH_URL }}
+      OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APP_CRED_ID }}
+      OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APP_CRED_SECRET }}
+      OS_REGION_NAME: ${{ vars.OS_REGION_NAME || 'RegionOne' }}
     steps:
     - uses: actions/checkout@v4.2.2
-    
-    - name: Set up Python ${{ matrix.python-version }}
+
+    - name: Pick runner name
+      id: name
+      run: echo "name=animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
+    - name: Install OpenStack client
+      run: pip install python-openstackclient
+
+    - name: Create single-use runner config
+      env:
+        GH_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+        NAME: ${{ steps.name.outputs.name }}
+      run: |
+        JIT=$(gh api -X POST repos/${{ github.repository }}/actions/runners/generate-jitconfig \
+          -f name="$NAME" -F runner_group_id=1 \
+          -f 'labels[]=self-hosted' -f "labels[]=$NAME" \
+          --jq .encoded_jit_config)
+        echo "::add-mask::$JIT"
+        sed "s|__JITCONFIG__|$JIT|" .github/gpu-runner-user-data.sh > "$RUNNER_TEMP/user-data.sh"
+
+    - name: Launch GPU instance
+      env:
+        NAME: ${{ steps.name.outputs.name }}
+      run: |
+        openstack server create "$NAME" \
+          --image "${{ vars.OS_GPU_IMAGE }}" \
+          --flavor "${{ vars.OS_GPU_FLAVOR }}" \
+          --network "${{ vars.OS_NETWORK }}" \
+          --user-data "$RUNNER_TEMP/user-data.sh" \
+          --wait
+
+  test-gpu:
+    needs: start-gpu-runner
+    runs-on: [self-hosted, "${{ needs.start-gpu-runner.outputs.name }}"]
+    # one Python version: the single-use runner takes one job, and test-cpu covers both versions
+    env:
+      PYTHON_VERSION: '3.12'
+
+    steps:
+    - uses: actions/checkout@v4.2.2
+
+    - name: Set up Python
       uses: actions/setup-python@v5.2.0
       with:
-        python-version: ${{ matrix.python-version }}
+        python-version: ${{ env.PYTHON_VERSION }}
     
     - name: Install dependencies
       run: |
@@ -185,3 +238,23 @@ jobs:
         flags: unittests-gpu
         name: codecov-umbrella-gpu
         fail_ci_if_error: false
+
+  stop-gpu-runner:
+    # always delete the instance, even if the tests failed or the run was cancelled
+    needs: [start-gpu-runner, test-gpu]
+    if: always() && needs.start-gpu-runner.result != 'skipped'
+    runs-on: ubuntu-latest
+    env:
+      OS_AUTH_TYPE: v3applicationcredential
+      OS_IDENTITY_API_VERSION: '3'
+      OS_AUTH_URL: ${{ secrets.OS_AUTH_URL }}
+      OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APP_CRED_ID }}
+      OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APP_CRED_SECRET }}
+      OS_REGION_NAME: ${{ vars.OS_REGION_NAME || 'RegionOne' }}
+    steps:
+    - name: Delete GPU instance
+      env:
+        NAME: animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        pip install python-openstackclient
+        openstack server delete --wait "$NAME" || echo "Instance $NAME not found or already deleted"
