@@ -80,6 +80,21 @@ def _make_detection_result(filepath='a.jpg', frame=0, max_conf=0.9, detections=N
 # ---------------------------------------------------------------------------
 class TestLoadDetector(unittest.TestCase):
 
+    def _assert_loads_on(self, mock_torch_load, device):
+        """
+        The checkpoint is always loaded on cpu (it can hold float64 tensors, which MPS
+        does not support), then the float32 model is moved to the requested device.
+        """
+        checkpoint = MagicMock()
+        mock_torch_load.return_value = checkpoint
+        with tempfile.NamedTemporaryFile(suffix='.pt') as f:
+            load_detector(f.name, 'MDV5', device=device)
+        mock_torch_load.assert_called_once()
+        self.assertEqual(str(mock_torch_load.call_args[1].get('map_location')), 'cpu')
+        model = checkpoint.__getitem__.return_value.float.return_value.fuse.return_value.eval.return_value
+        model.to.assert_called_once()
+        self.assertEqual(str(model.to.call_args[0][0]), device)
+
     def test_nonexistent_file_raises(self):
         with self.assertRaises(FileNotFoundError):
             load_detector('/nonexistent/model.pt', 'MDV5')
@@ -91,39 +106,20 @@ class TestLoadDetector(unittest.TestCase):
 
     @patch('animl.detection.torch.load')
     def test_loads_on_cpu(self, mock_torch_load):
-        """Test that load_detector calls torch.load with correct device."""
-        mock_torch_load.return_value = MagicMock()  # Mock the model
-        with tempfile.NamedTemporaryFile(suffix='.pt') as f:
-            result = load_detector(f.name, 'MDV5', device='cpu')
-            mock_torch_load.assert_called_once()
-            # Verify device was passed to torch.load
-            call_kwargs = mock_torch_load.call_args[1]
-            map_location = call_kwargs.get('map_location')
-            self.assertEqual(str(map_location), 'cpu')
+        """Test that load_detector loads the checkpoint on cpu and moves the model to cpu."""
+        self._assert_loads_on(mock_torch_load, 'cpu')
 
     @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
     @patch('animl.detection.torch.load')
     def test_loads_on_cuda(self, mock_torch_load):
-        """Test that load_detector calls torch.load with CUDA device."""
-        mock_torch_load.return_value = MagicMock()
-        with tempfile.NamedTemporaryFile(suffix='.pt') as f:
-            result = load_detector(f.name, 'MDV5', device='cuda')
-            mock_torch_load.assert_called_once()
-            call_kwargs = mock_torch_load.call_args[1]
-            map_location = call_kwargs.get('map_location')
-            self.assertEqual(str(map_location), 'cuda')
+        """Test that load_detector loads the checkpoint on cpu and moves the model to CUDA."""
+        self._assert_loads_on(mock_torch_load, 'cuda')
 
     @unittest.skipUnless(has_mps(), "MPS not available on this runner")
     @patch('animl.detection.torch.load')
     def test_loads_on_mps(self, mock_torch_load):
-        """Test that load_detector calls torch.load with MPS device."""
-        mock_torch_load.return_value = MagicMock()
-        with tempfile.NamedTemporaryFile(suffix='.pt') as f:
-            result = load_detector(f.name, 'MDV5', device='mps')
-            mock_torch_load.assert_called_once()
-            call_kwargs = mock_torch_load.call_args[1]
-            map_location = call_kwargs.get('map_location')
-            self.assertEqual(str(map_location), 'mps')
+        """Test that load_detector loads the checkpoint on cpu and moves the model to MPS."""
+        self._assert_loads_on(mock_torch_load, 'mps')
 
 
 class TestDetectMDv5(unittest.TestCase):
