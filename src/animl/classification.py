@@ -422,6 +422,10 @@ def single_classification(animals: pd.DataFrame,
 
     # check predictions are correct shape
     assert predictions_raw is not None, "Predictions output is None."
+    # classify returns a 1-D empty array when there are no animals
+    predictions_raw = np.asarray(predictions_raw)
+    if predictions_raw.size == 0:
+        predictions_raw = predictions_raw.reshape(0, len(class_list))
     assert predictions_raw.shape[1] == len(class_list), "Number of classes in predictions does not match length of class list."
 
     if not animals.empty:
@@ -432,6 +436,10 @@ def single_classification(animals: pd.DataFrame,
 
         animals["prediction"] = [class_list[i] for i in np.argmax(predictions_raw, axis=1).astype(int)]
         animals["confidence"] = animals["conf"].mul(np.max(predictions_raw, axis=1))
+
+    # no animals and no empties, e.g. every file failed to load
+    if animals.empty and empty.empty:
+        return animals.assign(prediction=pd.Series(dtype=object), confidence=pd.Series(dtype=float))
 
     manifest = pd.concat([animals if not animals.empty else None, empty if not empty.empty else None]).reset_index(drop=True)
 
@@ -539,6 +547,11 @@ def sequence_classification(animals: pd.DataFrame,
 
     # unpack predictions and failed rows
     predictions_raw, failed_rows = _unpack_predictions(predictions_output, failed_rows)
+
+    # classify returns a 1-D empty array when there are no animals
+    predictions_raw = np.asarray(predictions_raw)
+    if predictions_raw.size == 0:
+        predictions_raw = predictions_raw.reshape(0, len(class_list))
 
     # remove the rows that failed to load from animals dataframe
     animals = _drop_failed_rows(animals, failed_rows)
