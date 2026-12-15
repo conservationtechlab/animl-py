@@ -60,6 +60,27 @@ Optional, for experiment tracking during training (`pip install animl[mlops]`):
 * comet-ml>=3.54.2
 
 
+**Exiftool** <br>
+Exiftool is not required for animl to run, but is required for reading metadata from images and videos and is recommended for sequence_calculation. Please install exiftool before running animl.
+
+macOS:
+```
+brew install exiftool
+```
+
+Windows:
+```
+winget install -e --id OliverBetz.ExifTool
+```
+
+Linux:
+```
+sudo apt install libimage-exiftool-perl
+```
+
+Exiftool can also be installed via https://exiftool.org/install.html
+
+
 ### Verify Install 
 We recommend you download the [examples](https://github.com/conservationtechlab/animl-py/blob/main/examples/Southwest.zip) folder within this repository.
 Download and unarchive the zip folder. Then with the conda environment active:
