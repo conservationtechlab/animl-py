@@ -547,6 +547,10 @@ def sequence_classification(animals: pd.DataFrame,
 
         empty["ID"] = range(0, empty.shape[0])
         predempty = empty.pivot(index="ID", columns="prediction", values="confidence")
+
+        # Match prediction column order with class_list
+        predempty = predempty.reindex(columns=empty["prediction"].unique())
+
         # Replace NaN with 0
         predempty = predempty.fillna(0)
         predempty = pd.concat([pd.DataFrame(np.zeros((empty.shape[0], len(class_list)))), predempty], axis=1)
@@ -559,7 +563,11 @@ def sequence_classification(animals: pd.DataFrame,
                                     pd.Series([x for x in empty["prediction"].unique() if x != "empty"])], ignore_index=True)
         else:
             class_list = pd.concat([class_list, pd.Series(empty["prediction"].unique())], ignore_index=True)
-            empty_col = predempty.columns.get_loc("empty")
+            empty_col = (
+                predempty.columns.get_loc("empty")
+                if "empty" in predempty.columns
+                else None
+            )
 
         # placeholders
         animals["prediction"] = list(class_list[np.argmax(predictions_raw, axis=1).astype(int)])

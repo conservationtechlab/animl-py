@@ -8,7 +8,7 @@ import os
 import copy
 import pandas as pd
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, asdict
 from typing import List, Dict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -19,7 +19,7 @@ import fastquadtree.pyqtree as pyqtree
 
 from animl.utils.general import get_iou
 from animl.utils.visualization import plot_box
-from animl.file_management import save_json
+from animl.file_management import save_json, load_json
 
 
 @dataclass
@@ -70,6 +70,16 @@ def set_detection_options(options, **kwargs):
             setattr(options, key, value)
         else:
             raise ValueError(f'Invalid option {key} for repeat detection elimination')
+
+
+def initialize_detection_options(options_dict=None):
+    """
+    Initialize options for repeat detection elimination.  See RepeatDetectionOptions for details on the options.
+    """
+    options = RepeatDetectionOptions()
+    if options_dict is not None:
+        set_detection_options(options, **options_dict)
+    return options
 
 
 @dataclass
@@ -355,11 +365,21 @@ def find_repeat_detections(manifest,
         os.makedirs(output_dir, exist_ok=True)
 
         detection_index_file_name = output_dir / 'fp_detections.json'
-        # Prepare the data we're going to write to the detection index file
+        # Prepare the data we're going to write to the detection index file as a dictionary
         detection_info = {
-            'suspicious_detections': suspicious_detections,
+            'suspicious_detections':  [
+                [
+                    {
+                        'bbox': detection.bbox,
+                        'category': detection.category,
+                        'instances': [ asdict(instance) for instance in detection.instances ]
+                    }
+                    for detection in detections
+                ]
+                for detections in suspicious_detections
+            ],
             'dir_index_to_name': dir_index_to_name,
-            'options': options
+            'options': asdict(options)
         }
         save_json(detection_info, detection_index_file_name)
 
@@ -521,6 +541,16 @@ def mark_manifest(manifest, options, false_positives):
     """
     manifest_marked = copy.deepcopy(manifest)
 
+    category_labels = manifest_marked['category'].fillna(0).map(options.categoryMap)
+
+    # If the 'category_label' column doesn't exist, create it and fill it with the category labels
+    if 'category_label' not in manifest_marked.columns:
+        manifest_marked['category_label'] = category_labels
+    else:
+        manifest_marked['category_label'] = (
+            manifest_marked['category_label'].fillna(category_labels)
+        )
+
     fp_category_id = max(options.categoryMap.keys()) + 1
 
     if false_positives:
@@ -528,6 +558,53 @@ def mark_manifest(manifest, options, false_positives):
         manifest_marked.loc[manifest_marked['original_index'].isin(false_positives), 'category_label'] = 'false_positive'
 
     return manifest_marked
+
+
+def apply_kept_review_images(manifest, output_dir):
+    """
+    Apply the kept review images to the manifest, marking them as false positives.
+
+    Args:
+        manifest (pd.DataFrame): the original manifest
+        output_dir (str or Path): directory containing the kept review images
+
+    Returns:
+        pd.DataFrame: a copy of the manifest with false positives marked
+    """
+    output_dir = Path(output_dir)
+    detection_info = load_json(output_dir / 'fp_detections.json')
+
+    options_dict = detection_info['options']
+    options_dict['categoryMap'] = {int(key): value for key, value in options_dict['categoryMap'].items()}
+
+    options = initialize_detection_options(options_dict)
+
+    manifest = manifest.copy()
+    manifest.reset_index(drop=True, inplace=True)
+    manifest['original_index'] = manifest.index
+
+    false_positives = set()
+    for i_dir, detections in enumerate(detection_info['suspicious_detections']):
+        for i_detection, detection in enumerate(detections):
+            instances = detection['instances']
+            output_filename = f'dir{i_dir:0>4d}_det{i_detection:0>4d}_n{len(instances):0>4d}.jpg'
+            if (output_dir / output_filename).is_file():
+                for instance in instances:
+                    original_id = instance['original_id']
+
+                    if original_id not in manifest.index:
+                        raise ValueError(f'Original ID {original_id} not found in manifest index')
+
+                    if str(manifest.loc[original_id, 'filepath']) != str(instance['filepath']):
+                        raise ValueError(
+                            f'Filepath mismatch for original ID {original_id}: '
+                            f'{manifest.loc[original_id, "filepath"]} != '
+                            f'{instance["filepath"]}'
+                        )
+
+                    false_positives.add(original_id)
+
+    return mark_manifest(manifest, options, false_positives)
 
 
 def remove_false_positives(manifest_marked):
@@ -541,7 +618,7 @@ def remove_false_positives(manifest_marked):
         filtered_manifest (pd.DataFrame): a copy of the input manifest with false positives removed
     """
     filtered_manifest = manifest_marked[manifest_marked['category_label'] != 'false_positive'].copy()
-    filtered_manifest.drop(columns=['category_label'], inplace=True)
+
     return filtered_manifest
 
 
