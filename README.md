@@ -14,6 +14,19 @@ It is recommended that you set up a conda environment for using animl.
 See **Dependencies** below for more detail. You will have to activate the conda environment first each
 time you want to run AniML from a new terminal.
 
+### GPU support
+Running on an NVIDIA GPU requires NVIDIA driver 580 or newer (check with `nvidia-smi`).
+
+**Windows:** PyPI only provides the CPU-only build of PyTorch, so install the CUDA 13.0 build **before** installing animl:
+```
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+```
+If you install with [uv](https://docs.astral.sh/uv/) instead of pip, the CUDA 13.0 build is selected automatically, so this step is not needed.
+
+**Linux:** no extra step. The PyTorch build on PyPI already includes CUDA.
+
+**macOS:** no extra step. PyTorch uses the Apple GPU (MPS) where available.
+
 ### From GitHub
 ```
 git clone https://github.com/conservationtechlab/animl-py.git
@@ -27,13 +40,14 @@ pip install animl
 ```
 
 ### Dependencies
-We recommend running AniML on GPU-enabled hardware. **If using an NVIDIA GPU, ensure driviers, cuda-toolkit and cudnn are installed.
+We recommend running AniML on GPU-enabled hardware. If using an NVIDIA GPU, follow **GPU support** above.
+The CUDA builds of PyTorch include the CUDA libraries they need; only the NVIDIA driver must be installed separately.
 
 **Python** >= 3.12
 
 **PyTorch** <br>
-Animl currently depends on torch >= 2.6.0.
-To enable GPU, install the [CUDA-enabled version](https://pytorch.org/get-started/previous-versions/)
+Animl currently depends on torch >= 2.9.0 and torchvision >= 0.24.0.
+See **GPU support** above to install the CUDA-enabled version.
 
 Python Package Dependencies
 * dill>=0.4.0
@@ -49,8 +63,8 @@ Python Package Dependencies
 * safetensors>=0.4.3
 * scikit-learn>=1.5.2
 * timm>=1.0.9
-* torch>=2.6.0
-* torchvision>=0.21.0
+* torch>=2.9.0
+* torchvision>=0.24.0
 * transformers>=4.40.0
 * tqdm>=4.66.5
 * ultralytics>=8.3.95
