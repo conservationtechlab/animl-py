@@ -6,6 +6,7 @@ Unit tests for animl/pipeline.py
 import shutil
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -248,6 +249,46 @@ class TestFromPaths(unittest.TestCase):
             from_paths(self.image_dir, self.detector_file,
                        self.classifier_file, self.classlist_file)
             mock_load_det.assert_called_once()
+            self.assertEqual(mock_load_det.call_args.kwargs['model_type'], 'mdv5')
+
+    def _detector_type_used(self, detector_file, **kwargs):
+        # run from_paths with everything mocked, return the model_type given to load_detector
+        names = ['WorkingDirectory', 'build_file_manifest', 'check_file', 'load_data', 'save_data',
+                 'class_list_to_dict']
+        mocks = {}
+        with ExitStack() as stack:
+            for key, name in zip(['mock_wd_cls', 'mock_build', 'mock_check', 'mock_load', 'mock_save',
+                                  'mock_class_list_to_dict'], names):
+                mocks[key] = stack.enter_context(patch(f'animl.pipeline.file_management.{name}'))
+            for key, target in [('mock_extract', 'video_processing.extract_frames'),
+                                ('mock_load_det', 'detection.load_detector'),
+                                ('mock_detect', 'detection.detect'),
+                                ('mock_parse', 'detection.parse_detections'),
+                                ('mock_load_cls', 'classification.load_classifier'),
+                                ('mock_classify', 'classification.classify'),
+                                ('mock_single', 'classification.single_classification'),
+                                ('mock_sequence', 'classification.sequence_classification'),
+                                ('mock_export', 'export.export_folders'),
+                                ('mock_plot', 'visualization.plot_all_bounding_boxes')]:
+                mocks[key] = stack.enter_context(patch(f'animl.pipeline.{target}'))
+            self._setup_mocks(mocks)
+
+            from animl.pipeline import from_paths
+            from_paths(self.image_dir, detector_file, self.classifier_file, self.classlist_file, **kwargs)
+            return mocks['mock_load_det'].call_args.kwargs['model_type']
+
+    def test_onnx_detector_defaults_to_onnx_type(self):
+        # .onnx files default to already-filtered [batch, n, 6] output, as before 3.4.0
+        self.assertEqual(self._detector_type_used(str(Path(self.image_dir) / 'detector.onnx')), 'onnx')
+        self.assertEqual(self._detector_type_used(str(Path(self.image_dir) / 'DETECTOR.ONNX')), 'onnx')
+
+    def test_pt_detector_defaults_to_mdv5(self):
+        self.assertEqual(self._detector_type_used(self.detector_file), 'mdv5')
+
+    def test_detector_type_overrides_default(self):
+        onnx_file = str(Path(self.image_dir) / 'detector.onnx')
+        self.assertEqual(self._detector_type_used(onnx_file, detector_type='mdv1000-sorrel'), 'mdv1000-sorrel')
+        self.assertEqual(self._detector_type_used(self.detector_file, detector_type='yolo'), 'yolo')
 
     def test_single_classification_called_by_default(self):
         with patch('animl.pipeline.file_management.WorkingDirectory') as mock_wd_cls, \

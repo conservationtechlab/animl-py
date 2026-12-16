@@ -3,6 +3,9 @@ Automated Pipeline Functions
 
 @ Kyra Swanson 2023
 """
+from pathlib import Path
+from typing import Optional
+
 import numpy as np
 import pandas as pd
 
@@ -23,7 +26,7 @@ def from_paths(image_dir: str,
                visualize: bool = False,
                sequence: bool = False,
                detect_only: bool = False,
-               detector_type: str = "mdv5") -> pd.DataFrame:
+               detector_type: Optional[str] = None) -> pd.DataFrame:
     """
     This function is the main method to invoke all the sub functions
     to create a working directory for the image directory.
@@ -41,6 +44,8 @@ def from_paths(image_dir: str,
         detect_only (bool): if True, stop after detection
         detector_type (str): detector model type, see detection.load_detector(),
             e.g. "mdv5" or "mdv1000-sorrel". Applies to .pt and .onnx files alike.
+            Defaults to "onnx" for .onnx files (output already [batch, n, 6] detections)
+            and "mdv5" otherwise. Give the type to run NMS on a raw ONNX export.
 
     Returns:
         pandas.DataFrame: Concatenated dataframe of animal and empty detections
@@ -60,6 +65,8 @@ def from_paths(image_dir: str,
     if (file_management.check_file(working_dir.detections, output_type="Detections")):
         detections = file_management.load_data(working_dir.detections)
     else:
+        if detector_type is None:
+            detector_type = "onnx" if Path(detector_file).suffix.lower() == ".onnx" else "mdv5"
         detector = detection.load_detector(detector_file, model_type=detector_type, device=None)
         md_results = detection.detect(detector,
                                       all_frames,
