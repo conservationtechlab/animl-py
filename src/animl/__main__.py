@@ -40,10 +40,10 @@ parser.add_argument('imagedir_config', type=str,
 parser.add_argument('--detector', type=str, nargs='?',
                     help='Path to MD model',
                     default=Path(home / 'md_v5a.0.0.pt'))
-parser.add_argument('--detector_type', type=str.lower, default=None,
+parser.add_argument('--detector_type', type=str.lower, default='mdv5',
                     choices=sorted(YOLOV5_TYPES | YOLO_TYPES | {'onnx'}),
                     help='Detector model type, e.g. mdv5 or mdv1000-sorrel. '
-                         'Defaults to onnx for .onnx files and mdv5 otherwise')
+                         'Use onnx for an ONNX export with NMS built in. Defaults to mdv5')
 parser.add_argument('--classifier', type=str, nargs='?',
                     help='Path to Class model',
                     default=Path(home / 'sdzwa_southwest_v3.pt'))

@@ -277,13 +277,9 @@ class TestFromPaths(unittest.TestCase):
             from_paths(self.image_dir, detector_file, self.classifier_file, self.classlist_file, **kwargs)
             return mocks['mock_load_det'].call_args.kwargs['model_type']
 
-    def test_onnx_detector_defaults_to_onnx_type(self):
-        # .onnx files default to already-filtered [batch, n, 6] output, as before 3.4.0
-        self.assertEqual(self._detector_type_used(str(Path(self.image_dir) / 'detector.onnx')), 'onnx')
-        self.assertEqual(self._detector_type_used(str(Path(self.image_dir) / 'DETECTOR.ONNX')), 'onnx')
-
-    def test_pt_detector_defaults_to_mdv5(self):
+    def test_detector_type_defaults_to_mdv5(self):
         self.assertEqual(self._detector_type_used(self.detector_file), 'mdv5')
+        self.assertEqual(self._detector_type_used(str(Path(self.image_dir) / 'detector.onnx')), 'mdv5')
 
     def test_detector_type_overrides_default(self):
         onnx_file = str(Path(self.image_dir) / 'detector.onnx')
