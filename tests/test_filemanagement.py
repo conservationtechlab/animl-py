@@ -656,6 +656,34 @@ class TestActiveTimes(unittest.TestCase):
             result = active_times(df2)
             self.assertIn('min', result['datetime'].columns)
 
+    def test_camera_depth_zero_is_shared_root_folder(self):
+        df = self.df.drop(columns=['camera'])
+        result = active_times(df)
+        self.assertEqual(list(result.index), ['root'])
+
+    def test_camera_depth_one_groups_by_camera_folder(self):
+        df = self.df.drop(columns=['camera'])
+        result = active_times(df, camera_depth=1)
+        self.assertEqual(sorted(result.index), ['cam1', 'cam2'])
+        self.assertEqual(result.loc['cam2', ('datetime', 'max')], '2023-01-02 11:00:00')
+
+    def test_camera_depth_with_absolute_paths(self):
+        df = self.df.drop(columns=['camera'])
+        df['filepath'] = ['/data/' + p for p in df['filepath']]
+        result = active_times(df, camera_depth=1)
+        self.assertEqual(sorted(result.index), ['cam1', 'cam2'])
+
+    def test_camera_depth_too_deep_groups_as_missing(self):
+        df = self.df.drop(columns=['camera'])
+        result = active_times(df, camera_depth=2)
+        self.assertEqual(len(result), 1)
+        self.assertTrue(pd.isna(result.index[0]))
+
+    def test_does_not_modify_input(self):
+        df = self.df.drop(columns=['camera'])
+        active_times(df, camera_depth=1)
+        self.assertNotIn('camera', df.columns)
+
     def test_different_cameras_different_sequences(self):
         result = sequence_calculation(self.df.copy(), station_col='station')
         cam1_seq = set(result[result['station'] == 'cam1']['sequence'])
