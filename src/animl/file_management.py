@@ -6,6 +6,7 @@ This module provides functions and classes for managing files and directories.
 @ Kyra Swanson 2023
 """
 import json
+import os
 from pathlib import Path, PosixPath
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -95,15 +96,17 @@ def build_file_manifest(image_dir: str,
             for i, row in files.iterrows():
                 if row["extension"] in IMAGE_EXTENSIONS:
                     try:
-                        img = PIL.Image.open(row['filepath'])
-                        files.loc[i, "width"] = img.size[0]
-                        files.loc[i, "height"] = img.size[1]
-                        files.loc[i, "createdate"] = img.getexif().get(0x0132)
+                        # close the file right away, an open handle blocks deleting or moving it on Windows
+                        with PIL.Image.open(row['filepath']) as img:
+                            files.loc[i, "width"] = img.size[0]
+                            files.loc[i, "height"] = img.size[1]
+                            files.loc[i, "createdate"] = img.getexif().get(0x0132)
                     except PIL.UnidentifiedImageError:
                         print(f"Error processing image file {row['filepath']}")
                         invalid.append(i)
 
                 elif row["extension"] in VIDEO_EXTENSIONS:
+                    vid = None
                     try:
                         vid = cv2.VideoCapture(row['filepath'])
                         # check if video opened successfully
@@ -116,6 +119,10 @@ def build_file_manifest(image_dir: str,
                     except Exception as e:
                         print(f"Error processing file {row['filepath']}: {e}")
                         invalid.append(i)
+                    finally:
+                        # release the file, an open handle blocks deleting or moving it on Windows
+                        if vid is not None:
+                            vid.release()
                     # for videos try to get createdate from exiftool, but use filemodifydate as backup
                     files.loc[i, "createdate"] = None
                     if not exiftool_failed:
@@ -433,20 +440,24 @@ def class_list_to_dict(class_list: pd.DataFrame,
 
 def active_times(manifest,
                  file_col: str = "filepath",
-                 camera_depth: int = 0,
+                 camera_depth: int = 1,
                  timestamp_col: str = "datetime") -> pd.DataFrame:
     """
     Get start and stop dates for each camera folder.
 
     Args:
         manifest (pd.DataFrame): file manifest dataframe with file paths and timestamps
-        camera_depth (int): directory depth from which to split cameras,
-            with 0 being the root of the manifest_dir, defaults to 0
         file_col (str): column in manifest to use for file paths, defaults to "filepath"
-        timestamp_col (str): column in manifest to use for timestamps, defaults to "datetime"
+        camera_depth (int): depth of the camera directory, counted from the deepest folder
+            that contains every file in the manifest (depth 0). For example, if file paths are
+            in the format "root/camera/file.jpg", camera_depth would be 1. Defaults to 1.
+            Ignored if the manifest already has a "camera" column.
+        timestamp_col (str): column in manifest to use for timestamps, defaults to "datetime".
+            If missing, file modification times are used.
 
     Returns:
-        times (pd.DataFrame): list of files with or without file modify dates
+        times (pd.DataFrame): min and max timestamp per camera. Files that are not deep enough
+            to have a camera folder at camera_depth are grouped under a missing camera.
     """
     # from manifest file
     if not isinstance(manifest, pd.DataFrame):
@@ -455,17 +466,22 @@ def active_times(manifest,
     if not {file_col}.issubset(manifest.columns):
         raise ValueError(f"DataFrame must contain '{file_col}' filepath column.")
 
+    # don't add columns to the caller's dataframe
+    manifest = manifest.copy()
+
     # get filemodifydate timestamps if dne
     if timestamp_col not in manifest.columns:
         manifest[timestamp_col] = manifest[file_col].apply(lambda x: datetime.fromtimestamp(Path(x).stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S'))
 
     # get camera names if dne
     if "camera" not in manifest.columns:
-        root_depth = len(Path(manifest[file_col].iloc[0]).parts) - 1
-        camera_depth = root_depth + int(camera_depth)
-        manifest["camera"] = manifest[file_col].apply(lambda x: Path(x).parts[camera_depth])
+        # depth is counted from the deepest folder shared by every file, like image_dir in build_file_manifest
+        root = Path(os.path.commonpath([str(Path(x).parent) for x in manifest[file_col]]))
+        depth = len(root.parts) - 1 + int(camera_depth)
+        manifest["camera"] = manifest[file_col].apply(
+            lambda x: Path(x).parts[depth] if len(Path(x).parts) - 1 > depth else None)
 
-    times = manifest.groupby("camera").agg({timestamp_col: ['min', 'max']})
+    times = manifest.groupby("camera", dropna=False).agg({timestamp_col: ['min', 'max']})
 
     return times
 

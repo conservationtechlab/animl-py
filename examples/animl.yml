@@ -1,7 +1,7 @@
 image_dir:  /home/kyra/animl-py/examples/Southwest
 working_dir: /home/kyra/animl-py/examples/Southwest
 detector_file: "models/md_v1000.0.0-sorrel.onnx"
-detector_type: "onnx"
+detector_type: "mdv1000-sorrel"
 classifier_file: "models/sdzwa_southwest_v3.onnx"
 
 # file metadata

@@ -221,6 +221,15 @@ class TestGetModelTransforms(unittest.TestCase):
         result = transform(img)
         self.assertEqual(result.shape, (3, 224, 224))
 
+    def test_dinov3_transform_pipeline(self):
+        """DINOv3 should enforce 224x224 size."""
+        transform = _get_model_transforms(100, 100, architecture="dinov3_vitb16", letterbox=False)
+        img = Image.new("RGB", (300, 200))
+        result = transform(img)
+        self.assertEqual(result.shape, (3, 224, 224))
+        self.assertEqual(result.dtype, torch.float32)
+
+
     def test_miewid_transform_pipeline(self):
         """MiewID should enforce 128x128 size."""
         transform = _get_model_transforms(100, 100, architecture="miewid", letterbox=False)

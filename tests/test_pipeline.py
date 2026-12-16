@@ -292,6 +292,63 @@ class TestFromPaths(unittest.TestCase):
             mock_single.assert_called_once()
             mock_sequence.assert_not_called()
 
+    def test_no_animals_skips_classifier(self):
+        """With no animal detections the classifier isn't loaded and the empties are returned."""
+        detections = pd.DataFrame({
+            'filepath': ['a.jpg', 'b.jpg'],
+            'frame': [0, 0],
+            'max_detection_conf': [0.0, 0.0],
+            'category': [None, None],
+            'category_label': ['empty', 'empty'],
+            'conf': [None, None],
+            'bbox_x': [None, None],
+            'bbox_y': [None, None],
+            'bbox_w': [None, None],
+            'bbox_h': [None, None],
+        })
+        for sequence in (False, True):
+            with self.subTest(sequence=sequence), \
+                 patch('animl.pipeline.file_management.WorkingDirectory') as mock_wd_cls, \
+                 patch('animl.pipeline.file_management.build_file_manifest') as mock_build, \
+                 patch('animl.pipeline.file_management.check_file') as mock_check, \
+                 patch('animl.pipeline.file_management.load_data') as mock_load, \
+                 patch('animl.pipeline.file_management.save_data') as mock_save, \
+                 patch('animl.pipeline.video_processing.extract_frames') as mock_extract, \
+                 patch('animl.pipeline.detection.load_detector') as mock_load_det, \
+                 patch('animl.pipeline.detection.detect') as mock_detect, \
+                 patch('animl.pipeline.detection.parse_detections') as mock_parse, \
+                 patch('animl.pipeline.classification.load_classifier') as mock_load_cls, \
+                 patch('animl.pipeline.classification.classify') as mock_classify, \
+                 patch('animl.pipeline.export.export_folders') as mock_export, \
+                 patch('animl.pipeline.visualization.plot_all_bounding_boxes') as mock_plot:
+
+                self._setup_mocks({
+                    'mock_wd_cls': mock_wd_cls,
+                    'mock_build': mock_build,
+                    'mock_check': mock_check,
+                    'mock_load': mock_load,
+                    'mock_save': mock_save,
+                    'mock_extract': mock_extract,
+                    'mock_load_det': mock_load_det,
+                    'mock_detect': mock_detect,
+                    'mock_parse': mock_parse,
+                    'mock_load_cls': mock_load_cls,
+                    'mock_classify': mock_classify,
+                    'mock_single': MagicMock(),
+                    'mock_sequence': MagicMock(),
+                    'mock_export': mock_export,
+                    'mock_plot': mock_plot,
+                })
+                mock_parse.return_value = detections.copy()
+
+                from animl.pipeline import from_paths
+                result = from_paths(self.image_dir, self.detector_file,
+                                    self.classifier_file, self.classlist_file, sequence=sequence)
+                mock_load_cls.assert_not_called()
+                mock_classify.assert_not_called()
+                self.assertEqual(sorted(result['filepath']), ['a.jpg', 'b.jpg'])
+                self.assertEqual(result['prediction'].tolist(), ['empty', 'empty'])
+
     def test_sequence_classification_called_when_flag_set(self):
         with patch('animl.pipeline.file_management.WorkingDirectory') as mock_wd_cls, \
              patch('animl.pipeline.file_management.build_file_manifest') as mock_build, \
