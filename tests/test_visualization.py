@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -179,6 +180,45 @@ class TestPlotBox(unittest.TestCase):
         df = _make_df("/nonexistent/path/image.jpg")
         with self.assertRaises(FileNotFoundError):
             visualization.plot_box(df, return_img=True)
+
+
+class TestPlotBoxDisplaySize(unittest.TestCase):
+    """plot_box scales large images down before showing them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.image_path = str(Path(cls.tmp) / "big.jpg")
+        cv2.imwrite(cls.image_path, np.zeros((1500, 2000, 3), dtype=np.uint8))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _shown_shape(self, **kwargs):
+        # run plot_box with the window calls mocked, return the shape of the image shown
+        with patch("animl.utils.visualization.cv2.namedWindow"), \
+             patch("animl.utils.visualization.cv2.resizeWindow"), \
+             patch("animl.utils.visualization.cv2.imshow") as mock_show, \
+             patch("animl.utils.visualization.cv2.waitKey"), \
+             patch("animl.utils.visualization.cv2.destroyAllWindows"):
+            visualization.plot_box(_make_df(self.image_path), **kwargs)
+        return mock_show.call_args.args[1].shape
+
+    def test_large_image_scaled_to_max_size(self):
+        self.assertEqual(self._shown_shape(), (960, 1280, 3))
+        self.assertEqual(self._shown_shape(max_size=500), (375, 500, 3))
+
+    def test_small_image_not_scaled(self):
+        self.assertEqual(self._shown_shape(max_size=4000), (1500, 2000, 3))
+
+    def test_return_img_full_size_by_default(self):
+        img = visualization.plot_box(_make_df(self.image_path), return_img=True)
+        self.assertEqual(img.shape, (1500, 2000, 3))
+
+    def test_return_img_scaled_to_max_size(self):
+        img = visualization.plot_box(_make_df(self.image_path), return_img=True, max_size=500)
+        self.assertEqual(img.shape, (375, 500, 3))
 
 
 # ---------------------------------------------------------------------------
