@@ -658,12 +658,12 @@ class TestActiveTimes(unittest.TestCase):
 
     def test_camera_depth_zero_is_shared_root_folder(self):
         df = self.df.drop(columns=['camera'])
-        result = active_times(df)
+        result = active_times(df, camera_depth=0)
         self.assertEqual(list(result.index), ['root'])
 
-    def test_camera_depth_one_groups_by_camera_folder(self):
+    def test_camera_depth_defaults_to_camera_folder(self):
         df = self.df.drop(columns=['camera'])
-        result = active_times(df, camera_depth=1)
+        result = active_times(df)
         self.assertEqual(sorted(result.index), ['cam1', 'cam2'])
         self.assertEqual(result.loc['cam2', ('datetime', 'max')], '2023-01-02 11:00:00')
 

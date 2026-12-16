@@ -440,7 +440,7 @@ def class_list_to_dict(class_list: pd.DataFrame,
 
 def active_times(manifest,
                  file_col: str = "filepath",
-                 camera_depth: int = 0,
+                 camera_depth: int = 1,
                  timestamp_col: str = "datetime") -> pd.DataFrame:
     """
     Get start and stop dates for each camera folder.
@@ -450,7 +450,7 @@ def active_times(manifest,
         file_col (str): column in manifest to use for file paths, defaults to "filepath"
         camera_depth (int): depth of the camera directory, counted from the deepest folder
             that contains every file in the manifest (depth 0). For example, if file paths are
-            in the format "root/camera/file.jpg", camera_depth would be 1. Defaults to 0.
+            in the format "root/camera/file.jpg", camera_depth would be 1. Defaults to 1.
             Ignored if the manifest already has a "camera" column.
         timestamp_col (str): column in manifest to use for timestamps, defaults to "datetime".
             If missing, file modification times are used.
