@@ -109,8 +109,8 @@ jobs:
   # Skipped unless the repo variable RUN_GPU_TESTS is 'true', and for PRs from forks
   # (they get no secrets, and must not start instances).
   # Secrets: OS_AUTH_URL, OS_APP_CRED_ID, OS_APP_CRED_SECRET (an OpenStack application
-  #   credential), RUNNER_ADMIN_TOKEN (GitHub token with Administration read & write on this repo)
-  # Variables: OS_GPU_IMAGE (Ubuntu 22.04/24.04 with the NVIDIA driver), OS_GPU_FLAVOR,
+  #   credential), RUNNER_ADMIN_TOKEN (organization token with Self-hosted runners read & write)
+  # Variables: RUNNER_GROUP_ID, OS_GPU_IMAGE (Ubuntu 22.04/24.04 with the NVIDIA driver), OS_GPU_FLAVOR,
   #   OS_NETWORK (needs outbound internet), OS_REGION_NAME (optional)
   start-gpu-runner:
     if: vars.RUN_GPU_TESTS == 'true' && github.event.pull_request.head.repo.full_name == github.repository
@@ -139,8 +139,8 @@ jobs:
         GH_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
         NAME: ${{ steps.name.outputs.name }}
       run: |
-        JIT=$(gh api -X POST repos/${{ github.repository }}/actions/runners/generate-jitconfig \
-          -f name="$NAME" -F runner_group_id=1 \
+        JIT=$(gh api -X POST orgs/${{ github.repository_owner }}/actions/runners/generate-jitconfig \
+          -f name="$NAME" -F runner_group_id=${{ vars.RUNNER_GROUP_ID }} \
           -f 'labels[]=self-hosted' -f "labels[]=$NAME" \
           --jq .encoded_jit_config)
         echo "::add-mask::$JIT"
