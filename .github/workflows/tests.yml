@@ -109,8 +109,8 @@ jobs:
   # Skipped unless the repo variable RUN_GPU_TESTS is 'true', and for PRs from forks
   # (they get no secrets, and must not start instances).
   # Secrets: OS_AUTH_URL, OS_APP_CRED_ID, OS_APP_CRED_SECRET (an OpenStack application
-  #   credential), RUNNER_ADMIN_TOKEN (GitHub token with Administration read & write on this repo)
-  # Variables: OS_GPU_IMAGE (Ubuntu 22.04/24.04 with the NVIDIA driver), OS_GPU_FLAVOR,
+  #   credential), RUNNER_ADMIN_TOKEN (organization token with Self-hosted runners read & write)
+  # Variables: RUNNER_GROUP_ID, OS_GPU_IMAGE (Ubuntu 22.04/24.04 with the NVIDIA driver), OS_GPU_FLAVOR,
   #   OS_NETWORK (needs outbound internet), OS_REGION_NAME (optional)
   start-gpu-runner:
     if: vars.RUN_GPU_TESTS == 'true' && github.event.pull_request.head.repo.full_name == github.repository
@@ -125,22 +125,22 @@ jobs:
       OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APP_CRED_SECRET }}
       OS_REGION_NAME: ${{ vars.OS_REGION_NAME || 'RegionOne' }}
     steps:
-    - uses: actions/checkout@v4.2.2
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
     - name: Pick runner name
       id: name
       run: echo "name=animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
 
     - name: Install OpenStack client
-      run: pip install python-openstackclient
+      run: pip install python-openstackclient==10.7.0
 
     - name: Create single-use runner config
       env:
         GH_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
         NAME: ${{ steps.name.outputs.name }}
       run: |
-        JIT=$(gh api -X POST repos/${{ github.repository }}/actions/runners/generate-jitconfig \
-          -f name="$NAME" -F runner_group_id=1 \
+        JIT=$(gh api -X POST orgs/${{ github.repository_owner }}/actions/runners/generate-jitconfig \
+          -f name="$NAME" -F runner_group_id=${{ vars.RUNNER_GROUP_ID }} \
           -f 'labels[]=self-hosted' -f "labels[]=$NAME" \
           --jq .encoded_jit_config)
         echo "::add-mask::$JIT"
@@ -159,6 +159,8 @@ jobs:
 
   test-gpu:
     needs: start-gpu-runner
+    permissions:
+      contents: read
     runs-on: [self-hosted, "${{ needs.start-gpu-runner.outputs.name }}"]
     # one Python version: the single-use runner takes one job, and test-cpu covers both versions
     env:
@@ -264,5 +266,5 @@ jobs:
       env:
         NAME: animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}
       run: |
-        pip install python-openstackclient
+        pip install python-openstackclient==10.7.0
         openstack server delete --wait "$NAME" || echo "Instance $NAME not found or already deleted"
