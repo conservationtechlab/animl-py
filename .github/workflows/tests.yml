@@ -159,6 +159,8 @@ jobs:
 
   test-gpu:
     needs: start-gpu-runner
+    permissions:
+      contents: read
     runs-on: [self-hosted, "${{ needs.start-gpu-runner.outputs.name }}"]
     # one Python version: the single-use runner takes one job, and test-cpu covers both versions
     env:
