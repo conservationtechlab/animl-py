@@ -125,14 +125,14 @@ jobs:
       OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APP_CRED_SECRET }}
       OS_REGION_NAME: ${{ vars.OS_REGION_NAME || 'RegionOne' }}
     steps:
-    - uses: actions/checkout@v4.2.2
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
     - name: Pick runner name
       id: name
       run: echo "name=animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
 
     - name: Install OpenStack client
-      run: pip install python-openstackclient
+      run: pip install python-openstackclient==10.7.0
 
     - name: Create single-use runner config
       env:
@@ -266,5 +266,5 @@ jobs:
       env:
         NAME: animl-gpu-${{ github.run_id }}-${{ github.run_attempt }}
       run: |
-        pip install python-openstackclient
+        pip install python-openstackclient==10.7.0
         openstack server delete --wait "$NAME" || echo "Instance $NAME not found or already deleted"
