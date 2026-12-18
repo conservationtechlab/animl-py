@@ -4,6 +4,7 @@ Unit tests for animl/detection.py
 @ Kyra Swanson 2023
 """
 import json
+import pickle
 import shutil
 import tempfile
 import unittest
@@ -781,6 +782,19 @@ class TestLoadOnnxDetector(unittest.TestCase):
         self.assertEqual(model.model_type, 'mdv1000-sorrel')
         self.assertEqual(model.framework, 'onnx')
 
+
+class TestYolov5CheckpointClassNames(unittest.TestCase):
+    """Checkpoints pickle YOLOv5 classes by their public names, so those names must stay importable."""
+
+    def test_pickled_class_names_resolve(self):
+        """models.yolo.Model (mdv5) and models.yolo.DetectionModel (redwood, spruce) unpickle to the model class."""
+        # importing animl's yolo module puts its models package on sys.path, as load_detector does
+        import animl.models.yolo  # noqa: F401
+        for name in ('Model', 'DetectionModel'):
+            # protocol 0 GLOBAL opcode, the lookup torch.load does for a pickled class;
+            # models.yolo is a second import of the same file, so compare names, not identity
+            resolved = pickle.loads(f'cmodels.yolo\n{name}\n.'.encode())
+            self.assertEqual(resolved.__qualname__, '_DetectionModel', name)
 
 if __name__ == '__main__':
     unittest.main()
