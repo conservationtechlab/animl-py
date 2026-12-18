@@ -10,7 +10,11 @@ Usage example
 
 OR
 
-> python -m animl /image/dir megadetector.pt classifier.pt class_file.csv
+> python -m animl /image/dir --detector megadetector.pt --classifier classifier.pt --classlist class_file.csv
+
+For a detector other than MegaDetector v5, give its type:
+
+> python -m animl /image/dir --detector md_v1000.0.0-sorrel.pt --detector_type mdv1000-sorrel
 
 Paths to model files must be edited to local machine.
 
@@ -21,6 +25,7 @@ import argparse
 from pathlib import Path
 
 from animl import pipeline
+from animl.detection import YOLOV5_TYPES, YOLO_TYPES
 import animl.models.download as models
 
 # Start timer
@@ -35,6 +40,10 @@ parser.add_argument('imagedir_config', type=str,
 parser.add_argument('--detector', type=str, nargs='?',
                     help='Path to MD model',
                     default=Path(home / 'md_v5a.0.0.pt'))
+parser.add_argument('--detector_type', type=str.lower, default='mdv5',
+                    choices=sorted(YOLOV5_TYPES | YOLO_TYPES | {'onnx'}),
+                    help='Detector model type, e.g. mdv5 or mdv1000-sorrel. '
+                         'Use onnx for an ONNX export with NMS built in. Defaults to mdv5')
 parser.add_argument('--classifier', type=str, nargs='?',
                     help='Path to Class model',
                     default=Path(home / 'sdzwa_southwest_v3.pt'))
@@ -72,6 +81,7 @@ else:
 
     # Call the main function
     pipeline.from_paths(args.imagedir_config, args.detector, args.classifier, args.classlist,
-                        sort=args.sort, visualize=args.visualize, detect_only=args.detect_only)
+                        sort=args.sort, visualize=args.visualize, detect_only=args.detect_only,
+                        detector_type=args.detector_type)
 
 print(f"Pipeline took {time.time() - start_time:.2f} seconds")

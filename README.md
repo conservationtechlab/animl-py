@@ -111,6 +111,8 @@ python -m animl /example/folder --detector /path/to/megadetector --classifier /p
 ```
 You can use animl in this fashion on any image directory.
 
+For a detector other than MegaDetector v5, give its type with `--detector_type`, e.g. `--detector_type mdv1000-sorrel`. It defaults to `mdv5`. For an ONNX export with non-max suppression built in, use `--detector_type onnx`.
+
 Finally you can use the animl.yml config file to specify parameters:
 ```
 python -m animl /path/to/animl.yml
