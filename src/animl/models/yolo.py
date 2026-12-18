@@ -414,4 +414,6 @@ def _parse_model(d, ch):
 
 # EXPORT 
 # retain YOLOv5 'Model' class for backwards compatibility
-Model = _DetectionModel 
+Model = _DetectionModel
+# checkpoints pickle these public YOLOv5 names: mdv5 saved Model, YOLOv5 v7 models (redwood, spruce) DetectionModel
+DetectionModel = _DetectionModel
