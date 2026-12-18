@@ -266,3 +266,40 @@ You can use the download function within animl or access them here:
 * [Savannah](https://sandiegozoo.box.com/s/ai6yu45jgvc0to41xzd26moqh8amb4vw)
 * [Andes](https://sandiegozoo.box.com/s/kvg89qh5xcg1m9hqbbvftw1zd05uwm07)
 * [MegaDetector](https://github.com/agentmorris/MegaDetector/releases/download/v5.0/md_v5a.0.0.pt)
+
+### MegaDetector v5 as ONNX
+
+animl runs non-max suppression itself, so ONNX detectors must be exported **without NMS built in**.
+Exports that include NMS return finished boxes with no image index, so animl cannot split them by image,
+and they are rejected with a `ValueError`. To make a compatible MDv5 ONNX file from the `.pt` release:
+
+   ```python
+   import torch
+   import animl
+
+   model = animl.load_detector('models/md_v5a.0.0.pt', model_type='mdv5', device='cpu')
+
+
+   class RawOutput(torch.nn.Module):
+       def __init__(self, detector):
+           super().__init__()
+           self.detector = detector
+
+       def forward(self, images):
+           # raw [batch, anchors, 5 + n_classes] output, before NMS
+           return self.detector(images)[0]
+
+
+   with torch.no_grad():
+       torch.onnx.export(RawOutput(model).eval(), torch.zeros(1, 3, 1280, 1280), 'models/md_v5a.0.0.onnx',
+                         input_names=['images'], output_names=['output'],
+                         dynamic_axes={'images': {0: 'batch'}, 'output': {0: 'batch'}},
+                         opset_version=17, dynamo=False)
+   ```
+
+The input size is fixed at 1280x1280 (`animl.MEGADETECTORv5_SIZE`) and the batch size can vary.
+Load it with the same model type as the `.pt` file:
+
+   ```python
+   detector = animl.load_detector('models/md_v5a.0.0.onnx', model_type="mdv5", device='cuda:0')
+   ```

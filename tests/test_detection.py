@@ -55,6 +55,26 @@ def get_available_devices():
 # Shared helpers
 # ---------------------------------------------------------------------------
 
+def _raw_v5(boxes_per_image, n_anchors=20, n_classes=3):
+    """Build raw YOLOv5-style pytorch output [batch, anchors, 5 + n_classes].
+
+    Args:
+        boxes_per_image (list): one list per image of (cx, cy, w, h, class, score) tuples
+        n_anchors (int): number of anchor rows; rows past the given boxes stay zero
+        n_classes (int): number of class columns
+
+    Returns:
+        torch.Tensor: raw output, with score as objectness and 1.0 for the box's class
+    """
+    raw = torch.zeros(len(boxes_per_image), n_anchors, 5 + n_classes)
+    for image_index, boxes in enumerate(boxes_per_image):
+        for anchor, (center_x, center_y, width, height, class_id, score) in enumerate(boxes):
+            raw[image_index, anchor, :4] = torch.tensor([center_x, center_y, width, height])
+            raw[image_index, anchor, 4] = score
+            raw[image_index, anchor, 5 + class_id] = 1.0
+    return raw
+
+
 def _make_image_tensor(h=640, w=640, batch=1):
     """Return a (batch, 3, h, w) float tensor."""
     return torch.zeros(batch, 3, h, w)
@@ -277,70 +297,95 @@ class TestSaveDetectionCheckpoint(unittest.TestCase):
             save_detection_checkpoint(None, [])
 
 # ---------------------------------------------------------------------------
-# _convert_detections (ONNX model type)
+# _convert_detections (pytorch YOLOv6+ Results)
 # ---------------------------------------------------------------------------
 
-class TestConvertOnnxDetections(unittest.TestCase):
+def _make_results(boxes):
+    """Build a fake Ultralytics Results object, as pytorch v6+ predict() returns per image.
+
+    Args:
+        boxes (list): (x1, y1, x2, y2, conf, class) tuples, coordinates relative to the image
+
+    Returns:
+        MagicMock: object with boxes.xyxyn, boxes.conf and boxes.cls tensors
+    """
+    rows = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 6)
+    results = MagicMock()
+    results.boxes.xyxyn = rows[:, :4]
+    results.boxes.conf = rows[:, 4]
+    results.boxes.cls = rows[:, 5]
+    return results
+
+
+class TestConvertPytorchYoloDetections(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.batch = [_make_image_tensor(), ['a.jpg'], [0], np.array([[480, 640]])]
 
     def _make_pred(self, num_detections=2, conf_val=0.9):
-        """Build a fake ONNX prediction array (N x 6: x1,y1,x2,y2,conf,class)."""
-        pred = np.zeros((num_detections, 6), dtype=np.float32)
-        pred[:, 2] = 0.5   # x2
-        pred[:, 3] = 0.5   # y2
-        pred[:, 4] = conf_val
-        pred[:, 5] = 0     # class 0
-        return pred
+        """Build one image's fake Results with boxes from (0, 0) to (0.5, 0.5).
+
+        Args:
+            num_detections (int): number of boxes
+            conf_val (float): confidence of every box
+
+        Returns:
+            MagicMock: fake Results object
+        """
+        return _make_results([(0, 0, 0.5, 0.5, conf_val, 0)] * num_detections)
 
     def test_returns_list(self):
         preds = [self._make_pred()]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='onnx')
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
         self.assertIsInstance(result, list)
 
     def test_result_length_matches_input(self):
         preds = [self._make_pred()]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='onnx')
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
         self.assertEqual(len(result), 1)
 
     def test_result_has_required_keys(self):
         preds = [self._make_pred()]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='onnx')
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
         for key in ('filepath', 'frame', 'max_detection_conf', 'detections'):
             self.assertIn(key, result[0])
 
     def test_no_detections_returns_empty_list(self):
-        preds = [np.zeros((0, 6), dtype=np.float32)]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='onnx')
+        preds = [_make_results([])]
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
         self.assertEqual(result[0]['detections'], [])
         self.assertIsNone(result[0]['max_detection_conf'])
 
     def test_detection_keys_present(self):
         preds = [self._make_pred(num_detections=1)]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='onnx')
-        detection = result[0]['detections']
-        if len(detection) > 0:
-            for key in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h', 'conf', 'category'):
-                self.assertIn(key, detection[0])
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
+        for key in ('bbox_x', 'bbox_y', 'bbox_w', 'bbox_h', 'conf', 'category'):
+            self.assertIn(key, result[0]['detections'][0])
+
+    def test_relative_boxes_not_renormalized(self):
+        """Results boxes are already relative, so a half-image box stays 0.5 wide."""
+        preds = [self._make_pred(num_detections=1)]
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
+        self.assertAlmostEqual(result[0]['detections'][0]['bbox_w'], 0.5, places=4)
 
     def test_filepath_preserved(self):
         batch = [_make_image_tensor(), ['my_image.jpg'], [0], np.array([[480, 640]])]
         preds = [self._make_pred()]
-        result = _convert_detections(preds, batch, letterbox=False, model_type='onnx')
+        result = _convert_detections(preds, batch, letterbox=False, model_type='yolo')
         self.assertEqual(result[0]['filepath'], 'my_image.jpg')
 
     def test_category_is_zero_indexed(self):
-        """ONNX category is passed through as-is (0-indexed, not incremented)."""
-        pred = np.zeros((1, 6), dtype=np.float32)
-        pred[0, 2] = 0.5
-        pred[0, 3] = 0.5
-        pred[0, 4] = 0.9
-        pred[0, 5] = 0   # class 0 -> expected category 0 (no offset applied)
-        result = _convert_detections([pred], self.batch, letterbox=False, model_type='onnx')
-        if result[0]['detections']:
-            self.assertEqual(result[0]['detections'][0]['category'], 0)
+        """Plain yolo categories are passed through as-is (0-indexed, not incremented)."""
+        preds = [self._make_pred(num_detections=1)]
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolo')
+        self.assertEqual(result[0]['detections'][0]['category'], 0)
+
+    def test_md_type_category_is_one_indexed(self):
+        """MegaDetector v6+ categories are incremented by 1."""
+        preds = [self._make_pred(num_detections=1)]
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='mdv1000-sorrel')
+        self.assertEqual(result[0]['detections'][0]['category'], 1)
 
     def test_multiple_images(self):
         tensors = _make_image_tensor(batch=2)
@@ -349,7 +394,7 @@ class TestConvertOnnxDetections(unittest.TestCase):
         sizes = np.array([[480, 640], [480, 640]])
         batch = [tensors, paths, frames, sizes]
         preds = [self._make_pred(), self._make_pred()]
-        result = _convert_detections(preds, batch, letterbox=False, model_type='onnx')
+        result = _convert_detections(preds, batch, letterbox=False, model_type='yolo')
         self.assertEqual(len(result), 2)
 
 
@@ -368,43 +413,55 @@ class TestConvertYoloDetections(unittest.TestCase):
         cls.batch = [cls.image_tensors, cls.image_paths, cls.image_frames, cls.image_sizes]
 
     def _make_yolov5_pred(self, num_detections=2, conf_val=0.9):
-        """Fake YOLOv5 prediction: (N, 6) numpy array [x1,y1,x2,y2,conf,class]."""
-        pred = np.zeros((num_detections, 6), dtype=np.float32)
-        pred[:, 2] = 320   # x2 absolute pixels
-        pred[:, 3] = 240   # y2 absolute pixels
-        pred[:, 4] = conf_val
-        pred[:, 5] = 0
-        return pred
+        """Fake raw YOLOv5 output for one image, boxes spanning pixels (0, 0) to (320, 240).
+
+        Args:
+            num_detections (int): number of boxes; each gets its own class so NMS keeps them all
+            conf_val (float): objectness score of every box
+
+        Returns:
+            torch.Tensor: raw output [1, anchors, 5 + n_classes]
+        """
+        return _raw_v5([[(160, 120, 320, 240, class_id, conf_val) for class_id in range(num_detections)]])
 
     def test_returns_list(self):
-        preds = [self._make_yolov5_pred()]
+        preds = self._make_yolov5_pred()
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolov5')
         self.assertIsInstance(result, list)
 
     def test_result_has_required_keys(self):
-        preds = [self._make_yolov5_pred()]
+        preds = self._make_yolov5_pred()
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolov5')
         for key in ('filepath', 'frame', 'max_detection_conf', 'detections'):
             self.assertIn(key, result[0])
 
+    def test_nms_runs_on_raw_pytorch_output(self):
+        """Raw pytorch output goes through NMS: two boxes survive, an identical duplicate does not."""
+        preds = _raw_v5([[(160, 120, 320, 240, 0, 0.9),
+                          (160, 120, 320, 240, 0, 0.8),
+                          (160, 120, 320, 240, 1, 0.7)]])
+        result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolov5')
+        self.assertEqual(len(result[0]['detections']), 2)
+        self.assertAlmostEqual(result[0]['detections'][0]['bbox_w'], 0.5, places=4)
+
     def test_no_detections_returns_empty_list(self):
-        preds = [np.zeros((0, 6), dtype=np.float32)]
+        preds = _raw_v5([[]])
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolov5')
         self.assertEqual(result[0]['detections'], [])
 
-    def test_unsupported_model_type_returns_none(self):
-        preds = [self._make_yolov5_pred()]
-        result = _convert_detections(preds, self.batch, letterbox=False, model_type='UNKNOWN')
-        self.assertIsNone(result)
+    def test_unsupported_model_type_raises(self):
+        preds = self._make_yolov5_pred()
+        with self.assertRaises(ValueError):
+            _convert_detections(preds, self.batch, letterbox=False, model_type='UNKNOWN')
 
     def test_filepath_preserved(self):
-        preds = [self._make_yolov5_pred()]
+        preds = self._make_yolov5_pred()
         batch = [self.image_tensors, ['my_img.jpg'], self.image_frames, self.image_sizes]
         result = _convert_detections(preds, batch, letterbox=False, model_type='yolov5')
         self.assertEqual(result[0]['filepath'], 'my_img.jpg')
 
     def test_detection_bbox_values_are_floats(self):
-        preds = [self._make_yolov5_pred(num_detections=1)]
+        preds = self._make_yolov5_pred(num_detections=1)
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='yolov5')
         if result[0]['detections']:
             det = result[0]['detections'][0]
@@ -413,13 +470,13 @@ class TestConvertYoloDetections(unittest.TestCase):
 
     def test_category_is_one_indexed(self):
         """MegaDetector (mdv5) categories are incremented by 1; plain yolov5 is not."""
-        preds = [self._make_yolov5_pred(num_detections=1)]
+        preds = self._make_yolov5_pred(num_detections=1)
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='mdv5')
         if result[0]['detections']:
             self.assertEqual(result[0]['detections'][0]['category'], 1)
 
     def test_mdv5_alias_works(self):
-        preds = [self._make_yolov5_pred()]
+        preds = self._make_yolov5_pred()
         result = _convert_detections(preds, self.batch, letterbox=False, model_type='mdv5')
         self.assertIsInstance(result, list)
 
@@ -540,20 +597,24 @@ class TestCategoryMapConvertDetections(unittest.TestCase):
         cls.batch = [_make_image_tensor(), ['a.jpg'], [0], np.array([[480, 640]])]
 
     def _make_pred(self, class_id=0, conf_val=0.9):
-        """Return a single-detection ONNX-style prediction array."""
-        pred = np.zeros((1, 6), dtype=np.float32)
-        pred[0, 2] = 0.5   # x2
-        pred[0, 3] = 0.5   # y2
-        pred[0, 4] = conf_val
-        pred[0, 5] = class_id
-        return pred
+        """Return raw YOLOv5 output for one image with a single detection.
+
+        Args:
+            class_id (int): class of the detection; 100 class columns leave room for out-of-map IDs
+            conf_val (float): objectness score of the detection
+
+        Returns:
+            torch.Tensor: raw output [1, 200, 5 + 100]
+        """
+        # anchors must outnumber columns or the shape check reads the output as transposed
+        return _raw_v5([[(160, 120, 320, 240, class_id, conf_val)]], n_anchors=200, n_classes=100)
 
     def test_custom_category_map_label_applied(self):
         """A custom category_map should produce the matching category_label."""
         custom_map = {0: 'cat', 1: 'dog', 2: 'bird'}
         pred = self._make_pred(class_id=1)
-        result = _convert_detections([pred], self.batch, letterbox=False,
-                                     model_type='onnx', category_map=custom_map)
+        result = _convert_detections(pred, self.batch, letterbox=False,
+                                     model_type='yolov5', category_map=custom_map)
         self.assertEqual(result[0]['detections'][0]['category_label'], 'dog')
 
     def test_custom_category_map_all_labels(self):
@@ -561,8 +622,8 @@ class TestCategoryMapConvertDetections(unittest.TestCase):
         custom_map = {0: 'lion', 1: 'elephant', 2: 'giraffe'}
         for class_id, expected_label in custom_map.items():
             pred = self._make_pred(class_id=class_id)
-            result = _convert_detections([pred], self.batch, letterbox=False,
-                                         model_type='onnx', category_map=custom_map)
+            result = _convert_detections(pred, self.batch, letterbox=False,
+                                         model_type='yolov5', category_map=custom_map)
             self.assertEqual(result[0]['detections'][0]['category_label'], expected_label,
                              f"category_label for class_id={class_id} should be '{expected_label}'")
 
@@ -570,21 +631,18 @@ class TestCategoryMapConvertDetections(unittest.TestCase):
         """A category ID absent from the map should produce 'unknown'."""
         custom_map = {0: 'cat'}
         pred = self._make_pred(class_id=99)
-        result = _convert_detections([pred], self.batch, letterbox=False,
-                                     model_type='onnx', category_map=custom_map)
+        result = _convert_detections(pred, self.batch, letterbox=False,
+                                     model_type='yolov5', category_map=custom_map)
         self.assertEqual(result[0]['detections'][0]['category_label'], 'unknown')
 
     def test_none_category_map_falls_back_to_md_labels(self):
         """category_map=None should fall back to MD_LABELS."""
-        # MD models increment category by 1; onnx does not — use mdv5 so category becomes 1 -> 'animal'
+        # MD models increment category by 1; plain yolov5 does not — use mdv5 so category becomes 1 -> 'animal'
         image_tensors = _make_image_tensor().numpy()
         batch = [image_tensors, ['a.jpg'], np.array([0]), np.array([[480, 640]])]
-        pred = np.zeros((1, 6), dtype=np.float32)
-        pred[0, 2] = 320
-        pred[0, 3] = 240
-        pred[0, 4] = 0.9
-        pred[0, 5] = 0   # class 0; mdv5 adds 1 -> category 1 -> MD_LABELS[1] = 'animal'
-        result = _convert_detections([pred], batch, letterbox=False,
+        # class 0; mdv5 adds 1 -> category 1 -> MD_LABELS[1] = 'animal'
+        pred = _raw_v5([[(160, 120, 320, 240, 0, 0.9)]])
+        result = _convert_detections(pred, batch, letterbox=False,
                                      model_type='mdv5', category_map=None)
         self.assertEqual(result[0]['detections'][0]['category_label'], MD_LABELS[1])
 
@@ -592,12 +650,9 @@ class TestCategoryMapConvertDetections(unittest.TestCase):
         """Default category_map=MD_LABELS produces correct MD labels for mdv5."""
         image_tensors = _make_image_tensor().numpy()
         batch = [image_tensors, ['a.jpg'], np.array([0]), np.array([[480, 640]])]
-        pred = np.zeros((1, 6), dtype=np.float32)
-        pred[0, 2] = 320
-        pred[0, 3] = 240
-        pred[0, 4] = 0.9
-        pred[0, 5] = 1   # class 1; mdv5 adds 1 -> category 2 -> MD_LABELS[2] = 'human'
-        result = _convert_detections([pred], batch, letterbox=False,
+        # class 1; mdv5 adds 1 -> category 2 -> MD_LABELS[2] = 'human'
+        pred = _raw_v5([[(160, 120, 320, 240, 1, 0.9)]])
+        result = _convert_detections(pred, batch, letterbox=False,
                                      model_type='mdv5', category_map=MD_LABELS)
         self.assertEqual(result[0]['detections'][0]['category_label'], 'human')
 
@@ -762,11 +817,23 @@ class TestConvertRawOnnxDetections(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._convert(raw, 'mdv5')
 
-    def test_generic_onnx_filters_by_confidence(self):
-        raw = np.zeros((1, 300, 6), dtype=np.float32)  # padded post-NMS output
-        raw[0, 0] = (0, 0, 50, 50, 0.9, 0)
-        result = self._convert(raw, 'onnx')
-        self.assertEqual(len(result[0]['detections']), 1)
+    def test_v5_nms_built_in_export_raises(self):
+        """A flat scores output from an export with NMS built in raises a clear ValueError."""
+        scores = np.array([0.9, 0.5], dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "NMS built in"):
+            self._convert(scores, 'mdv5')
+
+    def test_v1000_flat_nms_built_in_export_raises(self):
+        """A flat scores output also raises the NMS-built-in error for v6+ types, not an IndexError."""
+        scores = np.array([0.9, 0.5], dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "NMS built in"):
+            self._convert(scores, 'mdv1000-sorrel')
+
+    def test_onnx_model_type_raises(self):
+        """'onnx' is a framework, not a model type, so it is rejected."""
+        raw = np.zeros((1, 300, 6), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            self._convert(raw, 'onnx')
 
 
 class TestLoadOnnxDetector(unittest.TestCase):
@@ -781,6 +848,62 @@ class TestLoadOnnxDetector(unittest.TestCase):
         session.assert_called_once()
         self.assertEqual(model.model_type, 'mdv1000-sorrel')
         self.assertEqual(model.framework, 'onnx')
+
+    def test_mixed_case_path_passed_through_unchanged(self):
+        """An uppercase .ONNX suffix picks onnx, and the session gets the path exactly as given."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'Models' / 'MDV5.ONNX'
+            path.parent.mkdir()
+            path.touch()
+            with patch('onnxruntime.InferenceSession') as session, \
+                 patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
+                model = load_detector(str(path), 'mdv5')
+        self.assertEqual(session.call_args.args[0], str(path))
+        self.assertEqual(model.framework, 'onnx')
+
+    def test_onnx_bytes_with_bin_suffix_uses_onnxruntime(self):
+        """A .bin file that is neither a zip nor a pickle is loaded with ONNX Runtime."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'detector.bin'
+            # ONNX protobuf starts with field 1 (ir_version) as a varint
+            path.write_bytes(b'\x08\x07\x12\x07pytorch')
+            with patch('onnxruntime.InferenceSession') as session, \
+                 patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
+                model = load_detector(str(path), 'mdv5')
+        session.assert_called_once()
+        self.assertEqual(model.framework, 'onnx')
+
+    def test_torch_checkpoint_with_bin_suffix_uses_pytorch(self):
+        """A .bin file written by torch.save (a zip archive) is loaded as a pytorch model."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'detector.bin'
+            torch.save({'weights': torch.zeros(1)}, path)
+            with patch('animl.detection.YOLO') as yolo, \
+                 patch('onnxruntime.InferenceSession') as session:
+                model = load_detector(str(path), 'yolo', device='cpu')
+        yolo.assert_called_once()
+        session.assert_not_called()
+        self.assertEqual(model.framework, 'pytorch')
+
+    def test_uppercase_model_framework_is_accepted(self):
+        """model_framework is case-insensitive and overrides the file extension."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'detector.pt'
+            path.touch()
+            with patch('onnxruntime.InferenceSession') as session, \
+                 patch('animl.detection.get_onnx_device', return_value=['CPUExecutionProvider']):
+                model = load_detector(str(path), 'mdv5', model_framework='ONNX')
+        session.assert_called_once()
+        self.assertEqual(model.framework, 'onnx')
+
+    def test_unknown_model_framework_raises(self):
+        """A model_framework other than onnx or pytorch raises instead of loading as pytorch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'detector.pt'
+            path.touch()
+            with self.assertRaises(ValueError):
+                load_detector(str(path), 'mdv5', model_framework='tensorflow')
+
 
 
 class TestYolov5CheckpointClassNames(unittest.TestCase):
