@@ -14,6 +14,19 @@ It is recommended that you set up a conda environment for using animl.
 See **Dependencies** below for more detail. You will have to activate the conda environment first each
 time you want to run AniML from a new terminal.
 
+### GPU support
+Running on an NVIDIA GPU requires NVIDIA driver 580 or newer (check with `nvidia-smi`).
+
+**Windows:** PyPI only provides the CPU-only build of PyTorch, so install the CUDA 13.0 build **before** installing animl:
+```
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+```
+If you install with [uv](https://docs.astral.sh/uv/) instead of pip, the CUDA 13.0 build is selected automatically, so this step is not needed.
+
+**Linux:** no extra step. The PyTorch build on PyPI already includes CUDA.
+
+**macOS:** no extra step. PyTorch uses the Apple GPU (MPS) where available.
+
 ### From GitHub
 ```
 git clone https://github.com/conservationtechlab/animl-py.git
@@ -27,13 +40,14 @@ pip install animl
 ```
 
 ### Dependencies
-We recommend running AniML on GPU-enabled hardware. **If using an NVIDIA GPU, ensure driviers, cuda-toolkit and cudnn are installed.
+We recommend running AniML on GPU-enabled hardware. If using an NVIDIA GPU, follow **GPU support** above.
+The CUDA builds of PyTorch include the CUDA libraries they need; only the NVIDIA driver must be installed separately.
 
 **Python** >= 3.12
 
 **PyTorch** <br>
-Animl currently depends on torch >= 2.6.0.
-To enable GPU, install the [CUDA-enabled version](https://pytorch.org/get-started/previous-versions/)
+Animl currently depends on torch >= 2.9.0 and torchvision >= 0.24.0.
+See **GPU support** above to install the CUDA-enabled version.
 
 Python Package Dependencies
 * dill>=0.4.0
@@ -49,8 +63,8 @@ Python Package Dependencies
 * safetensors>=0.4.3
 * scikit-learn>=1.5.2
 * timm>=1.0.9
-* torch>=2.6.0
-* torchvision>=0.21.0
+* torch>=2.9.0
+* torchvision>=0.24.0
 * transformers>=4.40.0
 * tqdm>=4.66.5
 * ultralytics>=8.3.95
@@ -58,6 +72,27 @@ Python Package Dependencies
 
 Optional, for experiment tracking during training (`pip install animl[mlops]`):
 * comet-ml>=3.54.2
+
+
+**Exiftool** <br>
+Exiftool is not required for animl to run, but is required for reading metadata from images and videos and is recommended for sequence_calculation. Please install exiftool before running animl.
+
+macOS:
+```
+brew install exiftool
+```
+
+Windows:
+```
+winget install -e --id OliverBetz.ExifTool
+```
+
+Linux:
+```
+sudo apt install libimage-exiftool-perl
+```
+
+Exiftool can also be installed via https://exiftool.org/install.html
 
 
 ### Verify Install 
@@ -75,6 +110,8 @@ Download and unarchive the zip folder. Then with the conda environment active:
 python -m animl /example/folder --detector /path/to/megadetector --classifier /path/to/classifier --classlist /path/to/classlist.txt
 ```
 You can use animl in this fashion on any image directory.
+
+For a detector other than MegaDetector v5, give its type with `--detector_type`, e.g. `--detector_type mdv1000-sorrel`. It defaults to `mdv5`. For an ONNX export with non-max suppression built in, use `--detector_type onnx`.
 
 Finally you can use the animl.yml config file to specify parameters:
 ```
@@ -231,3 +268,40 @@ You can use the download function within animl or access them here:
 * [Savannah](https://sandiegozoo.box.com/s/ai6yu45jgvc0to41xzd26moqh8amb4vw)
 * [Andes](https://sandiegozoo.box.com/s/kvg89qh5xcg1m9hqbbvftw1zd05uwm07)
 * [MegaDetector](https://github.com/agentmorris/MegaDetector/releases/download/v5.0/md_v5a.0.0.pt)
+
+### MegaDetector v5 as ONNX
+
+animl runs non-max suppression itself, so ONNX detectors must be exported **without NMS built in**.
+Exports that include NMS return finished boxes with no image index, so animl cannot split them by image,
+and they are rejected with a `ValueError`. To make a compatible MDv5 ONNX file from the `.pt` release:
+
+   ```python
+   import torch
+   import animl
+
+   model = animl.load_detector('models/md_v5a.0.0.pt', model_type='mdv5', device='cpu')
+
+
+   class RawOutput(torch.nn.Module):
+       def __init__(self, detector):
+           super().__init__()
+           self.detector = detector
+
+       def forward(self, images):
+           # raw [batch, anchors, 5 + n_classes] output, before NMS
+           return self.detector(images)[0]
+
+
+   with torch.no_grad():
+       torch.onnx.export(RawOutput(model).eval(), torch.zeros(1, 3, 1280, 1280), 'models/md_v5a.0.0.onnx',
+                         input_names=['images'], output_names=['output'],
+                         dynamic_axes={'images': {0: 'batch'}, 'output': {0: 'batch'}},
+                         opset_version=17, dynamo=False)
+   ```
+
+The input size is fixed at 1280x1280 (`animl.MEGADETECTORv5_SIZE`) and the batch size can vary.
+Load it with the same model type as the `.pt` file:
+
+   ```python
+   detector = animl.load_detector('models/md_v5a.0.0.onnx', model_type="mdv5", device='cuda:0')
+   ```

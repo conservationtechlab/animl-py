@@ -17,6 +17,9 @@ from animl.file_management import IMAGE_EXTENSIONS
 from animl.video_processing import get_frame_as_image
 from animl.model_architecture import MD_LABELS
 
+# longest side, in pixels, of images plot_box displays
+DISPLAY_MAX_SIZE = 1280
+
 
 MD_COLORS = {0: (255, 255, 255), 1: (0, 255, 0), 2: (0, 0, 255), 3: (255, 0, 0)}
 
@@ -29,7 +32,8 @@ def plot_box(rows,
              show_confidence: bool = False,
              colors: dict = MD_COLORS,
              detector_labels: dict = MD_LABELS,
-             return_img: bool = False):
+             return_img: bool = False,
+             max_size: Optional[int] = None):
     """
     Plot bounding box(es) on a given (loaded) image
 
@@ -48,7 +52,11 @@ def plot_box(rows,
         show_confidence (bool): If true, show confidence score above the box.
         colors (dict): Dictionary mapping class labels to BGR color tuples for the bounding boxes.
         detector_labels (dict): Dictionary mapping detector categories to human-readable labels.
-        return_img (bool): If true, return the image array with boxes overlaid, otherwise display it using cv2.imshow.
+        return_img (bool): If true, return the full-size image array with boxes overlaid,
+            otherwise display it using cv2.imshow.
+        max_size (int or None): scale the image down so its longest side is at most this many
+            pixels, for the image displayed or returned. Defaults to None: 1280 when displaying,
+            so full-resolution camera images fit on screen, and full size when return_img is True.
 
     Returns:
         None
@@ -133,9 +141,20 @@ def plot_box(rows,
                 print(f"Warning: classifier_label_col '{classifier_label_col}' is specified but not found in row or is NaN. ",
                       "No label will be printed for this box.")
 
+    if max_size is None and not return_img:
+        max_size = DISPLAY_MAX_SIZE
+    if max_size is not None:
+        scale = max_size / max(height, width)
+        if scale < 1:
+            img = cv2.resize(img, (max(1, round(width * scale)), max(1, round(height * scale))),
+                             interpolation=cv2.INTER_AREA)
+
     if return_img:
         return img
     else:
+        # a resizable window, so the image can still be enlarged or shrunk to fit the screen
+        cv2.namedWindow('image', cv2.WINDOW_NORMAL)
+        cv2.resizeWindow('image', img.shape[1], img.shape[0])
         cv2.imshow('image', img)
         cv2.waitKey(0)
         cv2.destroyAllWindows()

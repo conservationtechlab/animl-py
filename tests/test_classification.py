@@ -22,6 +22,16 @@ from animl.classification import (
 )
 
 
+def has_cuda():
+    """Check if CUDA is available."""
+    return torch.cuda.is_available()
+
+
+def has_mps():
+    """Check if MPS (Metal Performance Shaders) is available."""
+    return torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False
+
+
 class TestLoadClassList(unittest.TestCase):
 
     @classmethod
@@ -97,22 +107,36 @@ class TestLoadClassifier(unittest.TestCase):
         model = load_classifier(self.model_path_onnx, None, device='cpu')
         self.assertIsNotNone(model)
 
+    @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
     def test_loads_pytorch_cuda(self):
-        if not torch.cuda.is_available():
-            self.skipTest("No CUDA device available on this runner.")
         model = load_classifier(self.model_path_pt, self.classes, 
                                 device='cuda', architecture='efficientnet_v2_m')
         self.assertIsNotNone(model)
 
+    @unittest.skipUnless(has_cuda(), "CUDA not available on this runner")
     def test_loads_onnx_cuda(self):
         if not self.model_path_onnx.exists():
             self.skipTest(
                 f"ONNX model not found at {self.model_path_onnx}; skipping until it's "
                 "downloaded as part of the 'model' release assets."
             )
-        if not torch.cuda.is_available():
-            self.skipTest("No CUDA device available on this runner.")
         model = load_classifier(self.model_path_onnx, self.classes, device='cuda')
+        self.assertIsNotNone(model)
+
+    @unittest.skipUnless(has_mps(), "MPS not available on this runner")
+    def test_loads_pytorch_mps(self):
+        model = load_classifier(self.model_path_pt, self.classes, 
+                                device='mps', architecture='efficientnet_v2_m')
+        self.assertIsNotNone(model)
+
+    @unittest.skipUnless(has_mps(), "MPS not available on this runner")
+    def test_loads_onnx_coreml(self):
+        if not self.model_path_onnx.exists():
+            self.skipTest(
+                f"ONNX model not found at {self.model_path_onnx}; skipping until it's "
+                "downloaded as part of the 'model' release assets."
+            )
+        model = load_classifier(self.model_path_onnx, self.classes, device='coreml')
         self.assertIsNotNone(model)
 
     def test_pytorch_sets_architecture_and_framework(self):
@@ -375,6 +399,28 @@ class TestSingleClassification(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result.iloc[0]['prediction'], 'empty')
 
+    def test_no_animals_from_classify_keeps_empties(self):
+        """classify's output for no animals, a 1-D empty array, should give the empties."""
+        animals = pd.DataFrame(columns=['filepath', 'extension', 'conf', 'category_label'])
+        empty = pd.DataFrame({
+            'filepath': ['d.jpg'],
+            'extension': ['.jpg'],
+            'conf': [None],
+            'category_label': ['empty'],
+        })
+        result = single_classification(animals, empty, (np.array([]), []), self.class_list)
+        self.assertEqual(result['prediction'].tolist(), ['empty'])
+        self.assertEqual(result['confidence'].tolist(), [1])
+
+    def test_no_animals_and_no_empties_returns_empty_frame(self):
+        """With nothing to classify, an empty frame with prediction columns is returned."""
+        animals = pd.DataFrame(columns=['filepath', 'extension', 'conf', 'category_label'])
+        for empty in (None, animals.copy()):
+            result = single_classification(animals.copy(), empty, (np.array([]), []), self.class_list)
+            self.assertTrue(result.empty)
+            self.assertIn('prediction', result.columns)
+            self.assertIn('confidence', result.columns)
+
     def test_none_empty_treated_as_empty_dataframe(self):
         result = single_classification(self.animals.copy(), None, self.predictions_raw, self.class_list)
         self.assertEqual(len(result), len(self.animals))
@@ -576,6 +622,28 @@ class TestSequenceClassification(unittest.TestCase):
             animals, None, self.predictions_raw, self.class_list, station_col='station'
         )
         self.assertIn('confidence', result.columns)
+
+    def test_no_animals_from_classify_keeps_empties(self):
+        """classify's output for no animals, a 1-D empty array, should give the empties."""
+        animals = self.animals.iloc[0:0].copy()
+        empty = pd.DataFrame({
+            'filepath': ['e.jpg'],
+            'extension': ['.jpg'],
+            'station': ['cam1'],
+            'conf': [None],
+            'datetime': ['2023-01-01 11:00:00'],
+            'category_label': ['empty'],
+        })
+        result = sequence_classification(animals, empty, (np.array([]), []), self.class_list, station_col='station')
+        self.assertEqual(result['prediction'].tolist(), ['empty'])
+
+    def test_no_animals_and_no_empties_returns_empty_frame(self):
+        """With nothing to classify, an empty frame with prediction columns is returned."""
+        animals = self.animals.iloc[0:0].copy()
+        result = sequence_classification(animals, None, (np.array([]), []), self.class_list, station_col='station')
+        self.assertTrue(result.empty)
+        self.assertIn('prediction', result.columns)
+        self.assertIn('sequence', result.columns)
 
 
 if __name__ == '__main__':

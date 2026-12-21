@@ -3,8 +3,8 @@ Automated Pipeline Functions
 
 @ Kyra Swanson 2023
 """
+import numpy as np
 import pandas as pd
-from pathlib import Path
 
 from animl import (classification, detection, export, file_management,
                    video_processing, model_architecture)
@@ -22,7 +22,8 @@ def from_paths(image_dir: str,
                sort: bool = False,
                visualize: bool = False,
                sequence: bool = False,
-               detect_only: bool = False) -> pd.DataFrame:
+               detect_only: bool = False,
+               detector_type: str = "mdv5") -> pd.DataFrame:
     """
     This function is the main method to invoke all the sub functions
     to create a working directory for the image directory.
@@ -37,6 +38,11 @@ def from_paths(image_dir: str,
         sort (bool): toggle option to create symlinks
         visualize (bool): if True, run visualization
         sequence (bool): if True, run sequence_classification
+        detect_only (bool): if True, stop after detection
+        detector_type (str): detector model type, see detection.load_detector(),
+            e.g. "mdv5" or "mdv1000-sorrel". Applies to .pt and .onnx files alike.
+            Defaults to "mdv5". For an ONNX export with NMS built in
+            (output already [batch, n, 6] detections), use "onnx".
 
     Returns:
         pandas.DataFrame: Concatenated dataframe of animal and empty detections
@@ -56,11 +62,7 @@ def from_paths(image_dir: str,
     if (file_management.check_file(working_dir.detections, output_type="Detections")):
         detections = file_management.load_data(working_dir.detections)
     else:
-        detector_ext = Path(detector_file).suffix.lower()
-        if detector_ext == '.onnx':
-            detector = detection.load_detector(detector_file, "onnx", device=None)
-        else:
-            detector = detection.load_detector(detector_file, model_type="mdv5", device=None)
+        detector = detection.load_detector(detector_file, model_type=detector_type, device=None)
         md_results = detection.detect(detector,
                                       all_frames,
                                       resize_height=model_architecture.MEGADETECTORv5_SIZE,
@@ -95,35 +97,41 @@ def from_paths(image_dir: str,
         animals = detection.get_animals(detections)
         empty = detection.get_empty(detections)
 
-        # Use the classifier model to predict the species of animal detections
-        print("Predicting species of animal detections...")
-        classifier, class_list = classification.load_classifier(classifier_file, classlist_file, device=None)
-
-        predictions_output = classification.classify(classifier,
-                                                     animals,
-                                                     device=None,
-                                                     resize_height=model_architecture.SDZWA_CLASSIFIER_SIZE,
-                                                     resize_width=model_architecture.SDZWA_CLASSIFIER_SIZE,
-                                                     batch_size=batch_size,
-                                                     num_workers=NUM_THREADS,
-                                                     out_file=working_dir.predictions)
-        if sequence:
-            print("Classifying sequences...")
-            manifest = classification.sequence_classification(animals,
-                                                              empty,
-                                                              predictions_output,
-                                                              class_list[class_label],
-                                                              station_col='station',
-                                                              empty_class="",
-                                                              sort_columns=["station", "datetime", "frame"],
-                                                              maxdiff=60)
-        else:
-            print("Classifying individual frames...")
-            manifest = classification.single_classification(animals,
-                                                            empty,
-                                                            predictions_output,
-                                                            class_list[class_label],
+        # nothing for the classifier to do, so don't load it
+        if animals.empty:
+            print("No animal detections, skipping classification.")
+            manifest = classification.single_classification(animals, empty, np.empty((0, 0)), [],
                                                             best=True)
+        else:
+            # Use the classifier model to predict the species of animal detections
+            print("Predicting species of animal detections...")
+            classifier, class_list = classification.load_classifier(classifier_file, classlist_file, device=None)
+
+            predictions_output = classification.classify(classifier,
+                                                         animals,
+                                                         device=None,
+                                                         resize_height=model_architecture.SDZWA_CLASSIFIER_SIZE,
+                                                         resize_width=model_architecture.SDZWA_CLASSIFIER_SIZE,
+                                                         batch_size=batch_size,
+                                                         num_workers=NUM_THREADS,
+                                                         out_file=working_dir.predictions)
+            if sequence:
+                print("Classifying sequences...")
+                manifest = classification.sequence_classification(animals,
+                                                                  empty,
+                                                                  predictions_output,
+                                                                  class_list[class_label],
+                                                                  station_col='station',
+                                                                  empty_class="",
+                                                                  sort_columns=["station", "datetime", "frame"],
+                                                                  maxdiff=60)
+            else:
+                print("Classifying individual frames...")
+                manifest = classification.single_classification(animals,
+                                                                empty,
+                                                                predictions_output,
+                                                                class_list[class_label],
+                                                                best=True)
 
         if sort:
             print("Sorting...")
@@ -237,41 +245,51 @@ def from_config(config: str):
         animals = detection.get_animals(detections)
         empty = detection.get_empty(detections)
 
-        # Use the classifier model to predict the species of animal detections
-        print("Predicting species...")
-        # Load classifier
-        classifier, class_list = classification.load_classifier(cfg['classifier_file'], cfg.get('class_list', None), device=device)
-
-        predictions_output = classification.classify(classifier,
-                                                     animals,
-                                                     resize_height=cfg.get('classification_resize_height',
-                                                                           model_architecture.SDZWA_CLASSIFIER_SIZE),
-                                                     resize_width=cfg.get('classification_resize_width',
-                                                                          model_architecture.SDZWA_CLASSIFIER_SIZE),
-                                                     file_col=cfg.get('classification_file_col', 'filepath'),
-                                                     batch_size=cfg.get('batch_size', 4),
-                                                     num_workers=cfg.get('num_workers', NUM_THREADS),
-                                                     device=device,
-                                                     out_file=working_dir.predictions)
-
-        # Convert predictions to labels
-        if 'station' in animals.columns and cfg.get('sequence', False):
-            manifest = classification.sequence_classification(animals,
-                                                              empty,
-                                                              predictions_output,
-                                                              class_list[cfg.get('class_label_col', 'class')],
-                                                              station_col='station',
-                                                              empty_class=cfg['empty_class'],
-                                                              sort_columns=["station", "datetime", "frame"],
-                                                              file_col=cfg.get('classification_file_col', 'frame'),
-                                                              maxdiff=60)
-        else:
-            manifest = classification.single_classification(animals,
-                                                            empty,
-                                                            predictions_output,
-                                                            class_list[cfg.get('class_label_col', 'class')],
+        # nothing for the classifier to do, so don't load it
+        if animals.empty:
+            print("No animal detections, skipping classification.")
+            manifest = classification.single_classification(animals, empty, np.empty((0, 0)), [],
                                                             file_col=cfg.get('classification_file_col', 'filepath'),
                                                             best=cfg.get('best_only', True))
+        else:
+            # Use the classifier model to predict the species of animal detections
+            print("Predicting species...")
+            # Load classifier
+            classifier, class_list = classification.load_classifier(cfg['classifier_file'],
+                                                                    cfg.get('class_list', None),
+                                                                    device=device,
+                                                                    architecture=cfg.get('architecture', 'efficientnet_v2_m'))
+
+            predictions_output = classification.classify(classifier,
+                                                         animals,
+                                                         resize_height=cfg.get('classification_resize_height',
+                                                                               model_architecture.SDZWA_CLASSIFIER_SIZE),
+                                                         resize_width=cfg.get('classification_resize_width',
+                                                                              model_architecture.SDZWA_CLASSIFIER_SIZE),
+                                                         file_col=cfg.get('classification_file_col', 'filepath'),
+                                                         batch_size=cfg.get('batch_size', 4),
+                                                         num_workers=cfg.get('num_workers', NUM_THREADS),
+                                                         device=device,
+                                                         out_file=working_dir.predictions)
+
+            # Convert predictions to labels
+            if 'station' in animals.columns and cfg.get('sequence', False):
+                manifest = classification.sequence_classification(animals,
+                                                                  empty,
+                                                                  predictions_output,
+                                                                  class_list[cfg.get('class_label_col', 'class')],
+                                                                  station_col='station',
+                                                                  empty_class=cfg['empty_class'],
+                                                                  sort_columns=["station", "datetime", "frame"],
+                                                                  file_col=cfg.get('classification_file_col', 'frame'),
+                                                                  maxdiff=60)
+            else:
+                manifest = classification.single_classification(animals,
+                                                                empty,
+                                                                predictions_output,
+                                                                class_list[cfg.get('class_label_col', 'class')],
+                                                                file_col=cfg.get('classification_file_col', 'filepath'),
+                                                                best=cfg.get('best_only', True))
 
         if cfg.get('sort', True):
             print("Sorting...")
