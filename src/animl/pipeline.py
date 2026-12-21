@@ -41,6 +41,8 @@ def from_paths(image_dir: str,
         detect_only (bool): if True, stop after detection
         detector_type (str): detector model type, see detection.load_detector(),
             e.g. "mdv5" or "mdv1000-sorrel". Applies to .pt and .onnx files alike.
+            Defaults to "mdv5". For an ONNX export with NMS built in
+            (output already [batch, n, 6] detections), use "onnx".
 
     Returns:
         pandas.DataFrame: Concatenated dataframe of animal and empty detections
