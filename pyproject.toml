@@ -4,7 +4,8 @@ dynamic = ["version"]
 description = "A Collection of ML Tools for Species Detection and Classification in Camera Trap Images and Videos."  
 
 readme = "README.md" 
-license = {file = "LICENSE.txt"}
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["camera trap", "ecology", "conservation", "zoo", "SDZWA", "conservationtechlab"] 
 
 authors = [{name = "Kyra Swanson", email = "tswanson@sdzwa.org" }]
@@ -50,9 +51,7 @@ explicit = true
 "Homepage" = "https://github.com/conservationtechlab/animl-py"
 
 [build-system]
-# These are the assumed default build requirements from pip:
-# https://pip.pypa.io/en/stable/reference/pip/#pep-517-and-518-support
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.dynamic]
